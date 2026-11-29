@@ -147,6 +147,7 @@ class TallyActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.nakyung.a2dock.Th.init(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = BG
         window.navigationBarColor = BG
@@ -196,7 +197,7 @@ class TallyActivity : ComponentActivity() {
         screen = "splash"
         var done = false
         val go = { if (!done) { done = true; next() } }
-        val v = SplashView(this) { go() }   // 누르기로 건너뛰기 없음 — 끝까지 재생
+        val v = SplashView(this) { go() }.also { com.nakyung.a2dock.Th.keep(it) }   // 누르기로 건너뛰기 없음 — 끝까지 재생
         setContentView(v)
     }
 
@@ -507,7 +508,7 @@ class TallyActivity : ComponentActivity() {
         for (b in bookings) {
             dc.addView(docRow("📄", b.plName, "패킹리스트 · ${b.coa} · ${b.items.size}개") {
                 val n = groups.filter { it.coa == b.coa }.sumOf { it.bds.size }
-                AlertDialog.Builder(this).setTitle("패킹리스트 삭제")
+                com.nakyung.a2dock.Dlg(this).setTitle("패킹리스트 삭제")
                     .setMessage("${b.plName}\n\n${b.coa} 패킹리스트를 지웁니다." + if (n > 0) "\n⚠ 이 발신번호 탈리 기록 ${n}개도 같이 지워집니다." else "")
                     .setPositiveButton("삭제") { _, _ ->
                         bookings.remove(b); groups.removeAll { it.coa == b.coa }
@@ -520,7 +521,7 @@ class TallyActivity : ComponentActivity() {
         for ((src, cls) in bySrc) {
             val nm = if (src.isEmpty()) "컨테이너 목록" else src
             dc.addView(docRow("📊", nm, "컨 목록 · " + cls.joinToString(", ") { "${it.coa} ${it.conts.size}대" }) {
-                AlertDialog.Builder(this).setTitle("컨 목록 삭제")
+                com.nakyung.a2dock.Dlg(this).setTitle("컨 목록 삭제")
                     .setMessage("$nm\n\n컨 목록을 지웁니다. (탈리 기록은 그대로)")
                     .setPositiveButton("삭제") { _, _ ->
                         cls.forEach { clists.remove(it.coa) }; saveState(); redraw()
@@ -557,7 +558,7 @@ class TallyActivity : ComponentActivity() {
         root.addView(section("초기화"))
         root.addView(row(
             btn("탈리 기록 지우기", Color.rgb(70, 40, 46)) {
-                AlertDialog.Builder(this).setMessage("스캔 기록과 컨 지정이 모두 지워집니다.")
+                com.nakyung.a2dock.Dlg(this).setMessage("스캔 기록과 컨 지정이 모두 지워집니다.")
                     .setPositiveButton("지우기") { _, _ ->
                         archiveNow("지우기 전")
                         groups.clear(); history.clear(); seen.clear(); lastNotice.clear(); doneShown = false; exported.clear()
@@ -565,7 +566,7 @@ class TallyActivity : ComponentActivity() {
                     }.setNegativeButton("취소", null).show()
             },
             btn("전부 지우기", DANGER) {
-                AlertDialog.Builder(this).setMessage("패킹리스트, 컨 목록, 범위, 탈리 기록을 전부 지웁니다.")
+                com.nakyung.a2dock.Dlg(this).setMessage("패킹리스트, 컨 목록, 범위, 탈리 기록을 전부 지웁니다.")
                     .setPositiveButton("전부 지우기") { _, _ ->
                         archiveNow("지우기 전")
                         bookings.clear(); clists.clear(); ranges.clear(); groups.clear(); history.clear(); hdr.clear(); exported.clear()
@@ -638,7 +639,7 @@ class TallyActivity : ComponentActivity() {
                 for ((name, items) in pdfs) msgs.add(addBooking(name, items))
                 for ((name, rows) in lists) msgs.add(applyContList(rows, name))
                 rebuildIndex(); saveState()
-                AlertDialog.Builder(this).setTitle("불러오기").setMessage(msgs.joinToString("\n"))
+                com.nakyung.a2dock.Dlg(this).setTitle("불러오기").setMessage(msgs.joinToString("\n"))
                     .setPositiveButton("확인", null).show()
                 if (screen == "result" || screen == "scan") redraw() else showSetup()
             }
@@ -737,7 +738,7 @@ class TallyActivity : ComponentActivity() {
 
     private fun openRecent() {
         if (hasFileAccess()) { showRecent(); return }
-        AlertDialog.Builder(this).setTitle("파일 접근 허용")
+        com.nakyung.a2dock.Dlg(this).setTitle("파일 접근 허용")
             .setMessage("다운로드·카톡 폴더의 패킹리스트와 엑셀을 자동으로 찾으려면 '모든 파일 접근'을 한 번 허용해야 합니다.")
             .setPositiveButton("허용하러 가기") { _, _ ->
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -858,7 +859,9 @@ class TallyActivity : ComponentActivity() {
         }
 
         val root = FrameLayout(this)
-        val previewView = PreviewView(this)
+        val previewView = PreviewView(this).apply {
+            if (com.nakyung.a2dock.Th.light) { implementationMode = PreviewView.ImplementationMode.COMPATIBLE; com.nakyung.a2dock.Th.keep(this) }
+        }
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
         root.addView(topPanel, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(10), dp(10), dp(10), 0) })
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(10), 0, dp(10), dp(10)) })
@@ -1136,7 +1139,7 @@ class TallyActivity : ComponentActivity() {
     private var takeDlg: AlertDialog? = null
     private fun askTakeOver(coa: String, who: String) {
         if (takeDlg?.isShowing == true) return
-        takeDlg = AlertDialog.Builder(this).setTitle("$coa 스캔 중인 사람이 있어요")
+        takeDlg = com.nakyung.a2dock.Dlg(this).setTitle("$coa 스캔 중인 사람이 있어요")
             .setMessage("${who.ifBlank { "다른 폰" }}이(가) 10분 안에 $coa 를 찍었어요.\n같은 발신번호를 두 명이 같이 찍으면 묶음이 섞일 수 있어요.\n\n그 사람이 그만둔 게 확실할 때만 넘겨받으세요.")
             .setPositiveButton("넘겨받기") { _, _ -> claims[coa] = "${myId()}|${Fb.userName(this)}|${System.currentTimeMillis()}"; saveState(); lastNotice.clear(); seen.clear(); toast("$coa 넘겨받음 · 이제 찍으세요") }
             .setNegativeButton("취소", null).show()
@@ -1218,7 +1221,7 @@ class TallyActivity : ComponentActivity() {
         if (all.isEmpty()) return
         if (all.all { scannedCount(it.coa) >= rangeCount(it) } && currentGroup() == null) {
             doneShown = true
-            AlertDialog.Builder(this).setTitle("스캔 완료")
+            com.nakyung.a2dock.Dlg(this).setTitle("스캔 완료")
                 .setMessage("지정한 범위를 모두 스캔했습니다. 컨테이너를 지정하세요.")
                 .setPositiveButton("컨 지정하러 가기") { _, _ -> showResult() }
                 .setNegativeButton("닫기", null).show()
@@ -1262,7 +1265,7 @@ class TallyActivity : ComponentActivity() {
 
     private fun manualInput() {
         val e = EditText(this).apply { hint = "번호 (여러 발신번호면: 81591 307)"; inputType = InputType.TYPE_CLASS_TEXT }
-        AlertDialog.Builder(this).setTitle("번호 직접 입력").setView(e)
+        com.nakyung.a2dock.Dlg(this).setTitle("번호 직접 입력").setView(e)
             .setPositiveButton("추가") { _, _ ->
                 val nums = Regex("""\d+""").findAll(e.text.toString()).map { it.value }.toList()
                 var b: Booking? = null
@@ -1423,7 +1426,7 @@ class TallyActivity : ComponentActivity() {
                 val tv = label(g.bds.sorted().joinToString("  ") { "#$it" } + "   ✎", 15f, BLUE)
                 tv.setOnClickListener {
                     val arr = g.bds.sorted()
-                    AlertDialog.Builder(this).setTitle("${groupLabel(g)}에서 뺄 번호")
+                    com.nakyung.a2dock.Dlg(this).setTitle("${groupLabel(g)}에서 뺄 번호")
                         .setItems(arr.map { "#$it  ${b.byBd[it]?.lot ?: ""}" }.toTypedArray()) { _, w ->
                             val bd = arr[w]
                             g.bds.remove(bd); history.remove("${b.coa}:$bd")
@@ -1450,7 +1453,7 @@ class TallyActivity : ComponentActivity() {
                 val list = clists[b.coa]?.conts ?: emptyList()
                 if (list.isNotEmpty()) gc.addView(btn("📋 목록에서 고르기") {
                     val free = list.filter { c -> groups.none { it !== g && it.coa == b.coa && it.cntr == c.cntr } }
-                    AlertDialog.Builder(this).setTitle("${groupLabel(g)} 컨테이너")
+                    com.nakyung.a2dock.Dlg(this).setTitle("${groupLabel(g)} 컨테이너")
                         .setItems(free.map { "${it.cntr}   씰 ${it.seal}   ${it.tare}" }.toTypedArray()) { _, w ->
                             g.cntr = free[w].cntr; saveState()
                             val nx = nextUnassigned(g)
@@ -1560,7 +1563,7 @@ class TallyActivity : ComponentActivity() {
             if (iss.isEmpty()) msg.append("✔ $coa: 범위 #${r?.get(0)}~#${r?.get(1)} ${rangeCount(b)}개 모두 · 중복 없음 · 컨 ${groups.count { it.coa == coa }}대 지정\n")
             else { bad = true; msg.append("⚠ $coa: ").append(iss.joinToString(" / ")).append("\n") }
         }
-        AlertDialog.Builder(this).setTitle(if (bad) "확인 필요" else "검사 통과")
+        com.nakyung.a2dock.Dlg(this).setTitle(if (bad) "확인 필요" else "검사 통과")
             .setMessage(msg.toString().trim())
             .setPositiveButton(if (bad) "그래도 만들기" else "엑셀 만들기") { _, _ -> doExport(coas) }
             .setNegativeButton("취소", null).show()
@@ -1648,7 +1651,7 @@ class TallyActivity : ComponentActivity() {
 
     private fun showForceUpdate(r: Release) {
         if (killed || updating || forceDlg?.isShowing == true) return
-        forceDlg = AlertDialog.Builder(this).setTitle("업데이트 필요")
+        forceDlg = com.nakyung.a2dock.Dlg(this).setTitle("업데이트 필요")
             .setMessage("새 버전 ${r.build}이(가) 있습니다.\n업데이트해야 사용할 수 있어요.\n(지금 버전 ${BuildInfo.BUILD})")
             .setCancelable(false)
             .setPositiveButton("업데이트") { _, _ -> startUpdate(r) }
@@ -1715,7 +1718,7 @@ class TallyActivity : ComponentActivity() {
     private fun showOffline(onOk: () -> Unit) {
         scanning = false
         if (offlineDlg?.isShowing == true) return
-        offlineDlg = AlertDialog.Builder(this).setTitle("인터넷 연결 필요")
+        offlineDlg = com.nakyung.a2dock.Dlg(this).setTitle("인터넷 연결 필요")
             .setMessage("인터넷에 연결되어 있어야 사용할 수 있어요.\n와이파이나 데이터를 켜고 다시 시도하세요.\n(작업 기록은 그대로 저장되어 있어요)")
             .setCancelable(false)
             .setPositiveButton("다시 시도") { _, _ -> gate(onOk) }
@@ -1752,7 +1755,7 @@ class TallyActivity : ComponentActivity() {
         stopCamera()
         forceDlg?.dismiss()
         setContentView(LinearLayout(this).apply { setBackgroundColor(BG) })
-        AlertDialog.Builder(this).setTitle("사용이 중지된 앱입니다")
+        com.nakyung.a2dock.Dlg(this).setTitle("사용이 중지된 앱입니다")
             .setMessage((if (msg.isNotBlank()) "$msg\n\n" else "") + "앱 안의 기록은 지워졌습니다.")
             .setCancelable(false)
             .setPositiveButton("앱 삭제") { _, _ ->
@@ -1765,7 +1768,7 @@ class TallyActivity : ComponentActivity() {
 
     private fun startUpdate(r: Release) {
         updating = true
-        val dlg = AlertDialog.Builder(this).setTitle("다운로드 중").setMessage("0%").setCancelable(false).show()
+        val dlg = com.nakyung.a2dock.Dlg(this).setTitle("다운로드 중").setMessage("0%").setCancelable(false).show()
         Thread {
             try {
                 val f = File(File(cacheDir, "apk"), "Tally-${r.build}.apk")
@@ -1860,7 +1863,7 @@ class TallyActivity : ComponentActivity() {
             if (xs.isNotEmpty()) bs.add(btn("공유", PRIMARY) { shareXlsx(xs) })
             if (File(d, "state.json").exists()) bs.add(btn("불러오기", TEAL) { restoreArchive(d, t) })
             bs.add(btn("삭제", DANGER) {
-                AlertDialog.Builder(this).setMessage("$t 보관 기록을 지웁니다.")
+                com.nakyung.a2dock.Dlg(this).setMessage("$t 보관 기록을 지웁니다.")
                     .setPositiveButton("삭제") { _, _ -> d.deleteRecursively(); redraw() }
                     .setNegativeButton("취소", null).show()
             })
@@ -1894,7 +1897,7 @@ class TallyActivity : ComponentActivity() {
 
     private fun restoreArchive(d: File, t: String) {
         val js = try { File(d, "state.json").readText() } catch (e: Exception) { toast("기록을 읽을 수 없습니다"); return }
-        AlertDialog.Builder(this).setTitle("$t 작업 불러오기")
+        com.nakyung.a2dock.Dlg(this).setTitle("$t 작업 불러오기")
             .setMessage("지금 앱의 작업이 이 기록으로 바뀝니다.\n(지금 작업은 보관함에 먼저 보관돼요)")
             .setPositiveButton("불러오기") { _, _ ->
                 archiveNow("불러오기 전")
@@ -2011,7 +2014,7 @@ class TallyActivity : ComponentActivity() {
             if (moved.isNotEmpty()) {
                 val coas = moved.map { it.substringBefore(':') }.distinct()
                 beep(ToneGenerator.TONE_SUP_ERROR, 600); vib(600)
-                AlertDialog.Builder(this).setTitle("⚠ 묶음 확인 필요")
+                com.nakyung.a2dock.Dlg(this).setTitle("⚠ 묶음 확인 필요")
                     .setMessage("다른 폰 작업과 합쳐지면서 묶음이 바뀌었어요.\n발신번호: ${coas.joinToString(", ")}\n번호: ${moved.take(10).joinToString(", ") { "#" + it.substringAfter(':') }}\n\n결과 화면에서 묶음을 꼭 확인하세요.")
                     .setPositiveButton("결과 화면") { _, _ -> showResult() }.setNegativeButton("닫기", null).show()
             }

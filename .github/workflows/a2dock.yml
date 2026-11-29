@@ -23,6 +23,8 @@ jobs:
           gradle-version: '8.9'
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 60
 
       - name: Generate project
         run: |
@@ -361,6 +363,7 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  Th.init(this)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   window.statusBarColor = BG
                   window.navigationBarColor = BG
@@ -376,11 +379,12 @@ jobs:
                       screen = "splash"
                       var done = false
                       setContentView(SplashView(this) {
-                          if (!done) { done = true; openTab("home"); if (Fb.enabled) askName() }
-                      })
+                          if (!done) { done = true; openTab("home"); if (Fb.enabled) askName(); News.check(this) }
+                      }.also { Th.keep(it) })
                   } else {
                       openTab(tab0 ?: "home")
                       if (Fb.enabled) askName()
+                      if (savedInstanceState == null) News.check(this)
                   }
               }
 
@@ -826,11 +830,11 @@ jobs:
                       c.addView(row(
                           btn("수정") { editPlan = p; showPlanEdit() },
                           btn("출고 완료", Color.rgb(30, 110, 70)) {
-                              AlertDialog.Builder(this).setMessage("${p.bl} 출고 일정을 끝낼까요?\n(일정만 지워져요. 배치도는 출고 버튼으로 처리하세요)")
+                              Dlg(this).setMessage("${p.bl} 출고 일정을 끝낼까요?\n(일정만 지워져요. 배치도는 출고 버튼으로 처리하세요)")
                                   .setPositiveButton("끝내기") { _, _ -> plans.remove(p); save(); showPlans() }.setNegativeButton("취소", null).show()
                           },
                           btn("삭제", DANGER) {
-                              AlertDialog.Builder(this).setMessage("${p.bl} 출고 일정을 지울까요?")
+                              Dlg(this).setMessage("${p.bl} 출고 일정을 지울까요?")
                                   .setPositiveButton("삭제") { _, _ -> plans.remove(p); save(); showPlans() }.setNegativeButton("취소", null).show()
                           }
                       ))
@@ -1028,26 +1032,26 @@ jobs:
                       change { l.remove(s); lane(if (side == 'L') 'R' else 'L').add(s) }
                   })
                   items.add(Pair(if (s.gap) "🗑 빈자리 지우기" else "🗑 삭제 (출고 기록 없이)") {
-                      AlertDialog.Builder(this).setMessage(if (s.gap) "빈자리를 지울까요? (아래 칸이 위로 당겨집니다)" else "${s.bl}을(를) 기록 없이 지울까요?")
+                      Dlg(this).setMessage(if (s.gap) "빈자리를 지울까요? (아래 칸이 위로 당겨집니다)" else "${s.bl}을(를) 기록 없이 지울까요?")
                           .setPositiveButton("지우기") { _, _ -> change { l.remove(s) } }
                           .setNegativeButton("취소", null).show()
                   })
                   val title = if (s.gap) "${sideName(side)} 빈자리 ${s.lines}줄" else "${s.bl} · ${s.pallets}P · ${s.lines}줄"
-                  AlertDialog.Builder(this).setTitle(title)
+                  Dlg(this).setTitle(title)
                       .setItems(items.map { it.first }.toTypedArray()) { _, w -> items[w].second() }
                       .setNegativeButton("닫기", null).show()
               }
 
               private fun numberDialog(title: String, v: Int, onOk: (Int) -> Unit) {
                   val e = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER; setText(v.toString()); selectAll() }
-                  AlertDialog.Builder(this).setTitle(title).setView(e)
+                  Dlg(this).setTitle(title).setView(e)
                       .setPositiveButton("확인") { _, _ -> val n = e.text.toString().toIntOrNull(); if (n == null || n < 1) toast("1 이상 입력") else onOk(n) }
                       .setNegativeButton("취소", null).show()
               }
 
               private fun textDialog(title: String, v: String, onOk: (String) -> Unit) {
                   val e = EditText(this).apply { setText(v) }
-                  AlertDialog.Builder(this).setTitle(title).setView(e)
+                  Dlg(this).setTitle(title).setView(e)
                       .setPositiveButton("확인") { _, _ -> onOk(e.text.toString().trim()) }
                       .setNegativeButton("취소", null).show()
               }
@@ -1060,7 +1064,7 @@ jobs:
                   box.addView(TextView(this).apply { text = "파레트 수" }); box.addView(eP)
                   box.addView(TextView(this).apply { text = "줄 수" }); box.addView(eL)
                   box.addView(TextView(this).apply { text = "메모" }); box.addView(eM)
-                  AlertDialog.Builder(this).setTitle("${s.bl} 수정").setView(box)
+                  Dlg(this).setTitle("${s.bl} 수정").setView(box)
                       .setPositiveButton("저장") { _, _ ->
                           val p = eP.text.toString().toIntOrNull(); val l = eL.text.toString().toIntOrNull()
                           if (p == null || l == null || l < 1) toast("숫자를 확인하세요")
@@ -1075,7 +1079,7 @@ jobs:
                   box.addView(TextView(this).apply { text = "빈자리 줄 수" }); box.addView(eL); box.addView(eM)
                   val opts = arrayOf("좌측 맨 아래", "좌측 맨 위", "우측 맨 아래", "우측 맨 위")
                   var pick = 0
-                  AlertDialog.Builder(this).setTitle("＋ 빈자리 넣기").setView(box)
+                  Dlg(this).setTitle("＋ 빈자리 넣기").setView(box)
                       .setSingleChoiceItems(opts, 0) { _, w -> pick = w }
                       .setPositiveButton("넣기") { _, _ ->
                           val n = eL.text.toString().toIntOrNull()
@@ -1177,10 +1181,10 @@ jobs:
                               }
                               val g = target
                               if (allBl().any { it.second.bl == bl }) {
-                                  AlertDialog.Builder(this).setMessage("$bl 이(가) 이미 있어요. 그래도 따로 넣을까요?")
+                                  Dlg(this).setMessage("$bl 이(가) 이미 있어요. 그래도 따로 넣을까요?")
                                       .setPositiveButton("넣기") { _, _ -> doIt() }.setNegativeButton("취소", null).show()
                               } else if (g != null && lines > g.lines) {
-                                  AlertDialog.Builder(this).setMessage("빈자리(${g.lines}줄)보다 ${lines - g.lines}줄 더 커요. 빈자리 대신 넣을까요?")
+                                  Dlg(this).setMessage("빈자리(${g.lines}줄)보다 ${lines - g.lines}줄 더 커요. 빈자리 대신 넣을까요?")
                                       .setPositiveButton("넣기") { _, _ -> doIt() }.setNegativeButton("취소", null).show()
                               } else doIt()
                           }
@@ -1447,6 +1451,10 @@ jobs:
                       label("버전 ${BuildInfo.BUILD}", 14f, SUB).apply { gravity = Gravity.CENTER_VERTICAL },
                       btn("업데이트 확인") { Gate.check(true) }
                   ))
+                  ac.addView(row(
+                      btn(if (Th.light) "🌙 어두운 화면" else "☀ 밝은 화면") { Th.set(this, !Th.light); showHome() },
+                      btn("업데이트 내용") { News.showAll(this) }
+                  ))
                   root.addView(ac)
                   tabPage(root, "home")
               }
@@ -1474,7 +1482,7 @@ jobs:
 
                   if (histTab == "dock") {
                       root.addView(row(btn("공유 (엑셀용 CSV)", PRIMARY) { shareCsv() }, btn("기록 지우기", Color.rgb(70, 40, 46)) {
-                          AlertDialog.Builder(this).setMessage("한화오션 입출고 기록만 지웁니다. (배치도는 그대로)")
+                          Dlg(this).setMessage("한화오션 입출고 기록만 지웁니다. (배치도는 그대로)")
                               .setPositiveButton("지우기") { _, _ -> history.clear(); save(); showHistory() }
                               .setNegativeButton("취소", null).show()
                       }))
@@ -1682,7 +1690,7 @@ jobs:
               private fun askName() {
                   if (Fb.userName(this).isNotBlank()) return
                   val e = EditText(this).apply { hint = "이름 (예: 윤나경)"; inputType = InputType.TYPE_CLASS_TEXT }
-                  val d = AlertDialog.Builder(this).setTitle("사용자 이름")
+                  val d = Dlg(this).setTitle("사용자 이름")
                       .setMessage("입출고 기록에 누가 했는지 남아요. 처음 한 번만 입력하세요.")
                       .setView(e).setCancelable(false).setPositiveButton("확인", null).show()
                   d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -1902,7 +1910,7 @@ jobs:
                   try { d?.dismiss() } catch (e: Exception) { }
                   try { offDlg?.dismiss(); upDlg?.dismiss() } catch (e: Exception) { }
                   val msg = a.getSharedPreferences(CTRL, Context.MODE_PRIVATE).getString("msg", "") ?: ""
-                  killDlg = AlertDialog.Builder(a).setTitle("사용이 중지된 앱입니다")
+                  killDlg = Dlg(a).setTitle("사용이 중지된 앱입니다")
                       .setMessage((if (msg.isNotBlank()) "$msg\n\n" else "") + "앱 안의 기록은 지워집니다.")
                       .setCancelable(false)
                       .setPositiveButton("앱 삭제") { _, _ ->
@@ -1954,7 +1962,7 @@ jobs:
                   val d = offDlg
                   if (d != null && d.isShowing && d.ownerActivity === a) return
                   try { d?.dismiss() } catch (e: Exception) { }
-                  offDlg = AlertDialog.Builder(a).setTitle("인터넷 연결 필요")
+                  offDlg = Dlg(a).setTitle("인터넷 연결 필요")
                       .setMessage("인터넷이 연결되어 있어야 사용할 수 있어요.\n와이파이나 데이터를 켜주세요.\n(작업한 기록은 그대로 저장되어 있어요)")
                       .setCancelable(false)
                       .setPositiveButton("다시 시도") { _, _ -> offDlg = null; main.postDelayed({ act?.let { eval(it) } }, 300) }
@@ -1967,7 +1975,7 @@ jobs:
                   val d = upDlg
                   if (d != null && d.isShowing && d.ownerActivity === a) return
                   try { d?.dismiss() } catch (e: Exception) { }
-                  upDlg = AlertDialog.Builder(a).setTitle("업데이트 필요")
+                  upDlg = Dlg(a).setTitle("업데이트 필요")
                       .setMessage("새 버전 ${r.build}이(가) 나왔어요.\n업데이트해야 계속 쓸 수 있어요.\n(지금 버전 ${BuildInfo.BUILD})")
                       .setCancelable(false)
                       .setPositiveButton("업데이트") { _, _ -> upDlg = null; download(a, r) }
@@ -1977,7 +1985,7 @@ jobs:
 
               private fun download(a: Activity, r: Release) {
                   downloading = true
-                  val dlg = AlertDialog.Builder(a).setTitle("업데이트 받는 중").setMessage("0%").setCancelable(false).show()
+                  val dlg = Dlg(a).setTitle("업데이트 받는 중").setMessage("0%").setCancelable(false).show()
                   Thread {
                       try {
                           val f = File(File(a.cacheDir, "apk"), "A2Dock-${r.build}.apk")
@@ -2166,6 +2174,7 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  Th.init(this)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   window.statusBarColor = BG
                   window.navigationBarColor = BG
@@ -2218,7 +2227,7 @@ jobs:
                   } catch (e: Exception) { }
                   if (uris.isEmpty()) return false
                   i.action = null
-                  AlertDialog.Builder(this).setTitle("이 이미지를 어디에 쓸까요?")
+                  Dlg(this).setTitle("이 이미지를 어디에 쓸까요?")
                       .setItems(arrayOf("출고 목록 (피킹)", "재고 목록 불러오기 (B/L·입고일)")) { _, w ->
                           readImages(uris, if (w == 0) "out" else "ref")
                       }
@@ -2382,14 +2391,14 @@ jobs:
               }
 
               private fun ask(title: String, msg: String, ok: String, onOk: () -> Unit) {
-                  AlertDialog.Builder(this).setTitle(title).setMessage(msg)
+                  Dlg(this).setTitle(title).setMessage(msg)
                       .setPositiveButton(ok) { _, _ -> onOk() }.setNegativeButton("취소", null).show()
               }
 
               private fun textDialog(title: String, v: String, caps: Boolean = true, onOk: (String) -> Unit) {
                   val e = field("", v, caps)
                   val box = vbox().apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e) }
-                  AlertDialog.Builder(this).setTitle(title).setView(box)
+                  Dlg(this).setTitle(title).setView(box)
                       .setPositiveButton("확인") { _, _ -> onOk(e.text.toString().trim()) }
                       .setNegativeButton("취소", null).show()
               }
@@ -2398,7 +2407,7 @@ jobs:
                   val c = Calendar.getInstance()
                   try { SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).parse(v)?.let { c.time = it } } catch (e: Exception) { }
                   DatePickerDialog(this, { _, y, m, d -> onOk(String.format(Locale.KOREA, "%04d-%02d-%02d", y, m + 1, d)) },
-                      c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
+                      c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).also { Th.dialog(it) }.show()
               }
 
               // ======================= 위치 =======================
@@ -2661,7 +2670,7 @@ jobs:
                       if (mode == "in") (if (contBl.isNotEmpty()) "🚛 $contBl" else curBatch) else "${moveSel.size}개", if (mode == "in") TEAL else PURPLE))
 
                   val camBox = FrameLayout(this).apply { background = round(Color.BLACK, 16); clipToOutline = true }
-                  val pv = PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
+                  val pv = PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE; Th.keep(this) }
                   camBox.addView(pv, FrameLayout.LayoutParams(-1, -1))
                   val ov = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -2873,7 +2882,7 @@ jobs:
                   val toks = lastText.split(' ', '\n', '\t', ':').map { it.trim().trim(',', '.', ';') }
                       .filter { it.length >= 4 && it.any { c -> c.isDigit() } }.distinct().take(60)
                   if (toks.isEmpty()) { toast("읽힌 글자가 없어요. 라벨을 비춘 채로 다시 눌러주세요"); return }
-                  AlertDialog.Builder(this).setTitle("LOT로 쓸 글자를 누르세요")
+                  Dlg(this).setTitle("LOT로 쓸 글자를 누르세요")
                       .setItems(toks.toTypedArray()) { _, w -> manualAdd(toks[w].uppercase()) }
                       .setNegativeButton("취소", null).show()
               }
@@ -3028,7 +3037,7 @@ jobs:
                       if (hitCount == 1 && f != null) { dlg.dismiss(); f() }
                       true
                   }
-                  dlg = AlertDialog.Builder(this).setTitle(if (byBl) "B/L로 찾기" else "번호로 찾기").setView(box)
+                  dlg = Dlg(this).setTitle(if (byBl) "B/L로 찾기" else "번호로 찾기").setView(box)
                       .setNegativeButton("닫기", null).create()
                   dlg.setOnDismissListener { if (screen == "scan" && wasScanning) scanning = true }
                   dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -3046,7 +3055,7 @@ jobs:
                   val eQty = field("수량/미터 (선택)", "")
                   val eSize = field("사이즈 (Hengtong 등, 선택)", "")
                   box.addView(eLot); box.addView(eName); box.addView(eQty); box.addView(eSize)
-                  AlertDialog.Builder(this).setTitle(if (scanMode == "move") "이동할 LOT" else "직접 입력").setView(box)
+                  Dlg(this).setTitle(if (scanMode == "move") "이동할 LOT" else "직접 입력").setView(box)
                       .setPositiveButton("추가") { _, _ ->
                           val lot = eLot.text.toString().trim().uppercase()
                           if (lot.isEmpty()) { toast("LOT를 입력하세요"); return@setPositiveButton }
@@ -3160,7 +3169,7 @@ jobs:
                   if (curBatch.isEmpty()) { contBl = ""; save(); showHome(); return }
                   val q = queue()
                   if (q.isNotEmpty()) {
-                      AlertDialog.Builder(this).setTitle("적치 안 한 게 ${q.size}개 있어요")
+                      Dlg(this).setTitle("적치 안 한 게 ${q.size}개 있어요")
                           .setMessage(q.joinToString("\n") { "${it.seq}번 ${it.lot}" } + "\n\n이것들은 지우고 입고를 끝낼까요?")
                           .setPositiveButton("지우고 완료") { _, _ -> items.removeAll(q); save(); askBatchBl() }
                           .setNegativeButton("계속 적치", null).show()
@@ -3216,7 +3225,7 @@ jobs:
                   }
                   val already = placed.count { it.bl.isNotBlank() }
                   if (already > 0) box.addView(label("※ 이미 B/L이 있는 ${already}개(목록에서 자동)는 그대로 두고, 없는 것에만 넣어요", 12f, Color.GRAY))
-                  AlertDialog.Builder(this).setTitle("입고 완료 · $curBatch").setView(box).setCancelable(false)
+                  Dlg(this).setTitle("입고 완료 · $curBatch").setView(box).setCancelable(false)
                       .setPositiveButton("B/L 저장") { _, _ ->
                           val bl = e.text.toString().trim().uppercase()
                           if (bl.isNotEmpty()) {
@@ -3315,7 +3324,7 @@ jobs:
 
               private fun itemMenu(it: RItem) {
                   val opts = arrayOf("B/L 입력·수정", "입고일 수정", "품명·수량·LOT 수정", "다른 칸으로 이동", "출고 처리", "삭제 (잘못 등록)")
-                  AlertDialog.Builder(this).setTitle("${it.lot} · ${it.loc}")
+                  Dlg(this).setTitle("${it.lot} · ${it.loc}")
                       .setItems(opts) { _, w ->
                           when (w) {
                               0 -> textDialog("B/L", it.bl) { v -> it.bl = v.uppercase(); if (v.isNotBlank()) addRecent(it.bl); save(); redraw() }
@@ -3332,7 +3341,7 @@ jobs:
                   val box = vbox().apply { setPadding(dp(20), dp(8), dp(20), 0) }
                   val eLot = field("LOT", it.lot); val eName = field("품명", it.name, false); val eQty = field("수량", it.qty, false); val eSize = field("사이즈", it.size, false)
                   box.addView(eLot); box.addView(eName); box.addView(eQty); box.addView(eSize)
-                  AlertDialog.Builder(this).setTitle("수정").setView(box)
+                  Dlg(this).setTitle("수정").setView(box)
                       .setPositiveButton("저장") { _, _ ->
                           it.lot = eLot.text.toString().trim().uppercase(); it.name = eName.text.toString().trim()
                           it.qty = eQty.text.toString().trim(); it.size = eSize.text.toString().trim()
@@ -3542,7 +3551,7 @@ jobs:
                       box.addView(locPicker({ build() }, { }))
                   }
                   build()
-                  dlg = AlertDialog.Builder(this).setTitle("어느 칸에서?").setView(box)
+                  dlg = Dlg(this).setTitle("어느 칸에서?").setView(box)
                       .setPositiveButton("이 칸 보기") { _, _ ->
                           val loc = pickLoc()
                           val here = at(loc)
@@ -3550,7 +3559,7 @@ jobs:
                           if (here.isEmpty()) { toast("$loc 비어있어요"); return@setPositiveButton }
                           val names = here.map { "${it.lot} · ${it.name}" }.toTypedArray()
                           val checks = BooleanArray(here.size) { true }
-                          AlertDialog.Builder(this).setTitle("$loc · 옮길 것 체크")
+                          Dlg(this).setTitle("$loc · 옮길 것 체크")
                               .setMultiChoiceItems(names, checks) { _, i, c -> checks[i] = c }
                               .setPositiveButton("추가") { _, _ -> here.forEachIndexed { i, x -> if (checks[i]) moveSel.add(x.id) }; showMove() }
                               .setNegativeButton("취소", null).show()
@@ -3593,7 +3602,7 @@ jobs:
                               addView(label(r.lot, 16f, Color.WHITE, true))
                               addView(label("재고에 없음 · 눌러서 고치기/빼기", 12f, Color.rgb(255, 180, 170)))
                               setOnClickListener {
-                                  AlertDialog.Builder(this@RackActivity).setTitle(r.lot)
+                                  Dlg(this@RackActivity).setTitle(r.lot)
                                       .setItems(arrayOf("LOT 고치기", "목록에서 빼기")) { _, w ->
                                           if (w == 0) textDialog("LOT 고치기", r.lot) { v -> r.lot = v.uppercase(); r.ids = matchLot(r.lot); showOut() }
                                           else { outRows.remove(r); showOut() }
@@ -3635,7 +3644,7 @@ jobs:
 
               // ======================= 이미지 읽기 (출고 / 재고목록) =======================
               private fun readImages(uris: List<Uri>, purpose: String) {
-                  val dlg = AlertDialog.Builder(this).setTitle("글자 읽는 중").setMessage("0 / ${uris.size}").setCancelable(false).show()
+                  val dlg = Dlg(this).setTitle("글자 읽는 중").setMessage("0 / ${uris.size}").setCancelable(false).show()
                   val found = ArrayList<RRef>()
                   val texts = StringBuilder()
                   fun next(i: Int) {
@@ -3908,7 +3917,7 @@ jobs:
               private fun exportXlsx() {
                   val tpl = File(filesDir, "office.xlsx")
                   if (!tpl.exists()) { toast("엑셀 만드는 중…"); fetchHist { hs -> exportXlsx2(hs) }; return }
-                  AlertDialog.Builder(this).setTitle("엑셀 내보내기")
+                  Dlg(this).setTitle("엑셀 내보내기")
                       .setItems(arrayOf("📋 사무실 양식 (보관 내역 + 로케이션)", "📦 랙 재고 기본 (재고·이력 시트)")) { _, w ->
                           if (w == 0) exportOffice() else { toast("엑셀 만드는 중…"); fetchHist { hs -> exportXlsx2(hs) } }
                       }.setNegativeButton("취소", null).show()
@@ -4052,7 +4061,7 @@ jobs:
                   if (userName().isNotBlank()) { next(); return }
                   val e = field("이름 (예: 윤나경)", "", false)
                   val box = vbox().apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e) }
-                  val d = AlertDialog.Builder(this).setTitle("사용자 이름")
+                  val d = Dlg(this).setTitle("사용자 이름")
                       .setMessage("입고·출고·이동 기록에 누가 했는지 남아요. 처음 한 번만 입력하세요.")
                       .setView(box).setCancelable(false).setPositiveButton("확인", null).show()
                   d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -5285,6 +5294,117 @@ jobs:
               }
           }
 
+          /** 밝은 화면: 화면 전체 색을 밝게 뒤집되 색상(파랑·초록·빨강)은 유지. 카메라·시작 이미지는 원래 색 */
+          object Th {
+              var light = false; private set
+              private var inited = false
+              private val M = floatArrayOf(
+                  0.574f, -1.43f, -0.144f, 0f, 255f,
+                  -0.426f, -0.43f, -0.144f, 0f, 255f,
+                  -0.426f, -1.43f, 0.856f, 0f, 255f,
+                  0f, 0f, 0f, 1f, 0f)
+              private fun paint() = android.graphics.Paint().apply {
+                  colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(M))
+              }
+              private fun prefs(c: Context) = c.getSharedPreferences("a2dock_ui", Context.MODE_PRIVATE)
+
+              fun init(a: android.app.Activity) {
+                  light = prefs(a).getBoolean("light", false)
+                  if (inited) return
+                  inited = true
+                  a.application.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+                      override fun onActivityStarted(x: android.app.Activity) = apply(x)
+                      override fun onActivityCreated(x: android.app.Activity, b: android.os.Bundle?) {}
+                      override fun onActivityResumed(x: android.app.Activity) {}
+                      override fun onActivityPaused(x: android.app.Activity) {}
+                      override fun onActivityStopped(x: android.app.Activity) {}
+                      override fun onActivitySaveInstanceState(x: android.app.Activity, b: android.os.Bundle) {}
+                      override fun onActivityDestroyed(x: android.app.Activity) {}
+                  })
+              }
+
+              fun apply(a: android.app.Activity) {
+                  try {
+                      val d = a.window.decorView
+                      if (light) d.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint())
+                      else d.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+                      val ic = androidx.core.view.WindowInsetsControllerCompat(a.window, d)
+                      ic.isAppearanceLightStatusBars = light
+                      ic.isAppearanceLightNavigationBars = light
+                  } catch (e: Exception) { }
+              }
+
+              fun set(a: android.app.Activity, on: Boolean) {
+                  light = on
+                  prefs(a).edit().putBoolean("light", on).apply()
+                  apply(a)
+              }
+
+              /** 대화상자도 같은 색으로 */
+              fun dialog(dl: android.app.Dialog) {
+                  if (!light) return
+                  try { dl.window?.decorView?.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint()) } catch (e: Exception) { }
+              }
+
+              /** 카메라·이미지: 한 번 더 뒤집어서 원래 색으로 */
+              fun keep(v: android.view.View) {
+                  if (light) v.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint())
+              }
+          }
+
+          /** 모든 대화상자에 밝은 화면 적용 */
+          class Dlg(c: Context) : android.app.Dlg(c) {
+              override fun create(): android.app.AlertDialog = super.create().also { Th.dialog(it) }
+          }
+
+          /** 업데이트 내용 안내 — 빌드할 때 넣은 변경 기록(assets/notes.txt: 시간|내용) */
+          object News {
+              private fun read(c: Context): List<Pair<Long, String>> = try {
+                  c.assets.open("notes.txt").bufferedReader().readLines().mapNotNull { ln ->
+                      val i = ln.indexOf('|'); if (i <= 0) return@mapNotNull null
+                      val t = ln.substring(0, i).trim().toLongOrNull() ?: return@mapNotNull null
+                      val m = ln.substring(i + 1).trim(); if (m.isEmpty()) null else t to m
+                  }
+              } catch (e: Exception) { emptyList() }
+
+              /** 새 버전 처음 켰을 때 한 번만 */
+              fun check(a: android.app.Activity) {
+                  val list = read(a); if (list.isEmpty()) return
+                  val p = a.getSharedPreferences("a2dock_ui", Context.MODE_PRIVATE)
+                  val last = p.getLong("news_ts", 0L)
+                  val max = list.maxOf { it.first }
+                  p.edit().putLong("news_ts", maxOf(max, last)).apply()
+                  if (last == 0L) return            // 처음 설치는 안내 없음
+                  val fresh = list.filter { it.first > last }
+                  if (fresh.isNotEmpty()) show(a, fresh, "새로 바뀐 내용")
+              }
+
+              fun showAll(a: android.app.Activity) {
+                  val list = read(a)
+                  if (list.isEmpty()) { android.widget.Toast.makeText(a, "기록이 없어요", android.widget.Toast.LENGTH_SHORT).show(); return }
+                  show(a, list, "최근 업데이트 내용")
+              }
+
+              private fun show(a: android.app.Activity, list: List<Pair<Long, String>>, title: String) {
+                  val f = java.text.SimpleDateFormat("M/d", java.util.Locale.KOREA)
+                  val d = a.resources.displayMetrics.density
+                  val box = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding((20 * d).toInt(), (6 * d).toInt(), (20 * d).toInt(), (6 * d).toInt()) }
+                  for ((t, m) in list.sortedByDescending { it.first }.take(15)) {
+                      box.addView(TextView(a).apply {
+                          text = "• $m"; textSize = 15f; setTextColor(Color.WHITE)
+                          setPadding(0, (5 * d).toInt(), 0, 0)
+                      })
+                      box.addView(TextView(a).apply {
+                          text = f.format(java.util.Date(t * 1000)); textSize = 12f; setTextColor(Ui.DIM)
+                          setPadding((12 * d).toInt(), 0, 0, (4 * d).toInt())
+                      })
+                  }
+                  Dlg(a).setTitle("$title · 버전 ${BuildInfo.BUILD}")
+                      .setView(android.widget.ScrollView(a).apply { addView(box) })
+                      .setPositiveButton("확인", null).show()
+              }
+          }
+
           /** 도크 가운데 통로 (노란 점선 + "통로") */
           class AisleView(c: Context, private val small: Boolean = false) : android.view.View(c) {
               private val d = c.resources.displayMetrics.density
@@ -5466,6 +5586,9 @@ jobs:
           echo "MIIJ9AIBAzCCCZ4GCSqGSIb3DQEHAaCCCY8EggmLMIIJhzCCBa4GCSqGSIb3DQEHAaCCBZ8EggWbMIIFlzCCBZMGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFN/qo5Ry7MKwtPoMzFzShY9GKbLEAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQZchlYCnbGGznrBJJT9pehQSCBNDQ+Fc63Hi4QSZ+R7IvhWKWcERRANjqkNJoDCqY21F28aZg4Ue4OJK1PNsO0d3nOyNesHUBjAKNniQ2picG1QqfPXfbdYS0v7C7eYgLnR4qAM1094ps7tc78sQdq/nlCZmzDHAck/5Ur/+JX9dd0sM2DkijxJVjtSCPzUC6J64UvXQCPVdeaW5E6K/ifBtpZT9lYrwBYjbfnmr0EcHAcrXz+0xjJk8GzZ8/0xhyz6ALCXZQ5EP7M3dexS4Faf0dUFWU12MGuwY5OdGVpOVnLvTBDXw9riv7oGueNhkF4MLjTsYbhj2UGv/Ox9lZNww7HKm8Odhh8RFVubTJivVjJMQHfYzm1oTarhLRi/0+0t/7t6A26kZH5t49hGUjOp8dDwLKyNIcsS0p+xhzFB8vhHJBL8E7gnOTJ5fUKQh2mNVptkttu2OiSy5gcpBEVSe88/SY6otfPziAPe1kI1OnjEx400Pw4jOCQDsIMQwUVrqncxg4fzbHL+vHzBT9XtrS5xaH8QI5TqBjT+MtIbO/EEoMwIUb+UEixdp3sZWLSchSoCPNZmgdynpJWsjM9fO3qqQZwa+jHKpoHygYH8CESlfr+Fp44YESez8S89G6wreGxD2hR/gpjD4gVIdVX77cq8jf+XQbNTBsCXE7CEPEjoWOa5LLgKErCXZaSpfg+fp4wCmoemVf/dynGyxnYO2H9+UmwMpsLEgF8l+/zTkkYVEbuauaZ9vX1UVOWaCpMNig3MUQLsxeuiTCQXrSA4Js0yFuQMFmc8XhwHhOd1H996aW1odQIz9RuzhC41Dhw7aV/85FPPhjytZFNEB3YjBcwdDtOZxDbgeOdr8ITd+bwRP2BIVGG8MOIiVZN5EJeWsHR/Qi2Ejqj+DJfpODW9ZBHSzWqC+gtJtFZ9C50kkYr3Rk/l0TYO3bua6ntvWHB4I90/rM/HJj2XZrV6LMf4f1INJDH6U84F7HxScHzA76If42JwpSi92ItJjgLBnQcXdvwjBiqWGAHsOvfoyymSYJTgPxXWV5PXHN20sb21uKm9DTiBFVvR2qt3sBd5Rd0odDMxBQ6oUd1t5kxDwnaH/eu734OP9HJcz/K5uDKS38B7iSwgP0OUFxNhmXdW/8j1DbahT9ceft0LhRuxxpBt+o1BM77PkwnEp2ErLJY0h4nsAUsyjtURIj8kB0cP/yH0I+3hQZIKQjl4t5C4y+RmRB/F0X/G62TnXNTFM0wwp31W2EoQsoVX71hqgI2zkkTJQBXuPSPeq4cfErb04/1xsp/tKb9V16+QyOuN1cqnuR7TlxBqEtPLphFxAmBdK5uCoh8vFu9Yg5Ssu2gzEM3qblmhq1SH2yCwdIzTE3sBGarNXk3ZGK9KC0373Xf8xZAYUiz0ayXcN76AKLsVrSR0s6gMQi+HjFLopjO2nDtb7Snzdeblwldi4Ef8PHKKSw9izOUHU0R9sStMoNmHOhKO0u//OOk2cACYYvL3leBuG1IfLbxl79FgPZ2QZmaCAUBRzTPZmvw+l3ghruZbTqT4eyt14GtFLblb3gI/WTU7n9GlfkyOu2Whj4agbExEApMAVFK7aheATRuvNb1Uc2nc/0IoGCAJcZhzclzEgwu9g0HewS3Yk94ROUxLJOkcz1nIv3oDFAMBsGCSqGSIb3DQEJFDEOHgwAYQAyAGQAbwBjAGswIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5NTYxMzEzMjIxMTCCA9EGCSqGSIb3DQEHBqCCA8IwggO+AgEAMIIDtwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBRrrTUNelBIue6xUhNqvSNIgTouzwICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEL0zMy0MdbpLYm56vMHHup+AggNA2GiI7PyTmkQYxbWqeckJujeiql8L2ZL8g85zRp3a4LhFqKs3pioD0cEHN+KDNnl1T9JnFz/H9P4jf3tKfVABE0ykpEwEeQj3mokAfjcQ9R2CH7G799GbdUSdRsiN8izA/kBvmdDaQtpufEqo0bfXa71uI2PDgqvGtLN3+namoa3wrBH9OJ0K4sXPjWi1LAP2dMp4+sF45/Wafqbjy04iGaoq6grZ3bwBc3LZaeKk84jwSZWjB7RswdXK9cyE8jPVAIbImawowDuEzdJjB897nYavURBRoHy6dAN64+VJQH/XxemPU1DInj12Pn9zqW+5AZmeVLGeMP3hEGuYxUG1vj7fXUOt+FNFJ3uCbhXXvGfThtQBPEU22nepyScaaVaDQ8L6Kr1keQRq1dzKTrpf/PXxQ8+Xw44ylmfQe1kJjxoR19ZiAVLQWgLdslsDkij5FWne1NZroM9osrJA5wYedF482fbqSfdgqT5NY/xvtCBNbpKI8ajR7gB0eGMIEgCnIQJq5O77AdXbMGabtyO4U3i3wS/vJFAIp5SMo6lAjmCJSNmZsZK7jqcbVYW6gWDvj76EX7hpcSLJvB+XwNoyPBHPUags41/IBvqSgBt1RBcBdHOOJ2VvEY2oI0NNxvHEa7CobKwnCFoZzA1WXy759vH801imC7noR/cUuyQK2IQiHouiC17Js7tSR0ZPdgSAKrqFrUd0gwewZB3k/2w9L76oq2Kx2t3tVezuid9wPzn3/IudRVI4B1Y+KYaWnpsZk//BcDTVXfH5+yr3aDM+SHhN8FM6noRhAgdE9O99YE8+4AA3EId5Vz12q5vY4YBtDPJh9MJK59JysIMqqAWifycWK+thEb7DzoQdihsZP2BZEAgI184OdDh8zfzkqEeCeOJa3J5lbHMHWq9EBSL4TJHHFhPqDfu6u+q58ERSx39LGQtg3VChxcBMs3DchonhVvwu8klS35xkhkEwaH1oEZsm+htWg6pe/QzsTj+R3xtTnqwdOTkYG/RQpZEbm438sy8rErU7VcPaM3GNES/APO7M6adAgWoUXoIPLO4GsUnYLD6IOTI4ya/hXa6hPAbfFZJfoksgSfkzHS4mqRx10zBNMDEwDQYJYIZIAWUDBAIBBQAEINEGi69xQj25DbSiKHqHtJ7pN9HJHZF5CgDonPTVwA66BBT6c6DeTviokDTjAgfulkKz2877FgICJxA=" | base64 -d > app/a2dock.jks
           # 저장소의 extra/ 폴더(탈리 소스·엑셀 양식) 복사 — yml 크기 제한(512KB) 때문에 따로 둠
           cp -r ../extra/app/. app/
+          # 업데이트 내용 안내용 변경 기록 (시간|내용)
+          mkdir -p app/src/main/assets
+          git -C .. log -40 --no-merges --format='%ct|%s' -- . ':(exclude)control.txt' ':(exclude)*.md' > app/src/main/assets/notes.txt || true
 
       - name: Build info
         working-directory: proj
