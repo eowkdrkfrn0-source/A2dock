@@ -5353,7 +5353,7 @@ jobs:
           }
 
           /** 모든 대화상자에 밝은 화면 적용 */
-          class Dlg(c: Context) : android.app.Dlg(c) {
+          class Dlg(c: Context) : android.app.AlertDialog.Builder(c) {
               override fun create(): android.app.AlertDialog = super.create().also { Th.dialog(it) }
           }
 
