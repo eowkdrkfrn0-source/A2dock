@@ -2000,6 +2000,11 @@ class TallyActivity : ComponentActivity() {
         if (!same) {
             val before = groupPos()
             applyState(merged)
+            // 합친 뒤에도 패킹리스트에 없는 번호는 절대 남기지 않음
+            var drop = 0
+            for (g in groups) drop += g.bds.count { bd -> booking(g.coa)?.byBd?.containsKey(bd) != true }.also { n -> if (n > 0) g.bds.removeAll { bd -> booking(g.coa)?.byBd?.containsKey(bd) != true } }
+            groups.removeAll { it.bds.isEmpty() }
+            if (drop > 0) { history.removeAll { k -> groups.none { g -> "${g.coa}:" == k.substringBefore(':') + ":" && g.bds.contains(k.substringAfter(':').toIntOrNull()) } } }
             // 이미 있던 번호가 다른 묶음으로 옮겨졌으면 바로 경고 (사고 방지)
             val after = groupPos()
             val moved = before.filter { (k, i) -> after[k] != null && after[k] != i }.keys
