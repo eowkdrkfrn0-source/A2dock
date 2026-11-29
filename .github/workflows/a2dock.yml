@@ -23,8 +23,6 @@ jobs:
           gradle-version: '8.9'
 
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 60
 
       - name: Generate project
         run: |
@@ -379,12 +377,11 @@ jobs:
                       screen = "splash"
                       var done = false
                       setContentView(SplashView(this) {
-                          if (!done) { done = true; openTab("home"); if (Fb.enabled) askName(); News.check(this) }
+                          if (!done) { done = true; openTab("home"); if (Fb.enabled) askName() }
                       }.also { Th.keep(it) })
                   } else {
                       openTab(tab0 ?: "home")
                       if (Fb.enabled) askName()
-                      if (savedInstanceState == null) News.check(this)
                   }
               }
 
@@ -1451,10 +1448,7 @@ jobs:
                       label("버전 ${BuildInfo.BUILD}", 14f, SUB).apply { gravity = Gravity.CENTER_VERTICAL },
                       btn("업데이트 확인") { Gate.check(true) }
                   ))
-                  ac.addView(row(
-                      btn(if (Th.light) "🌙 어두운 화면" else "☀ 밝은 화면") { Th.set(this, !Th.light); showHome() },
-                      btn("업데이트 내용") { News.showAll(this) }
-                  ))
+                  ac.addView(btn(if (Th.light) "🌙 어두운 화면" else "☀ 밝은 화면") { Th.set(this, !Th.light); showHome() })
                   root.addView(ac)
                   tabPage(root, "home")
               }
@@ -5357,54 +5351,6 @@ jobs:
               override fun create(): android.app.AlertDialog = super.create().also { Th.dialog(it) }
           }
 
-          /** 업데이트 내용 안내 — 빌드할 때 넣은 변경 기록(assets/notes.txt: 시간|내용) */
-          object News {
-              private fun read(c: Context): List<Pair<Long, String>> = try {
-                  c.assets.open("notes.txt").bufferedReader().readLines().mapNotNull { ln ->
-                      val i = ln.indexOf('|'); if (i <= 0) return@mapNotNull null
-                      val t = ln.substring(0, i).trim().toLongOrNull() ?: return@mapNotNull null
-                      val m = ln.substring(i + 1).trim(); if (m.isEmpty()) null else t to m
-                  }
-              } catch (e: Exception) { emptyList() }
-
-              /** 새 버전 처음 켰을 때 한 번만 */
-              fun check(a: android.app.Activity) {
-                  val list = read(a); if (list.isEmpty()) return
-                  val p = a.getSharedPreferences("a2dock_ui", Context.MODE_PRIVATE)
-                  val last = p.getLong("news_ts", 0L)
-                  val max = list.maxOf { it.first }
-                  p.edit().putLong("news_ts", maxOf(max, last)).apply()
-                  if (last == 0L) return            // 처음 설치는 안내 없음
-                  val fresh = list.filter { it.first > last }
-                  if (fresh.isNotEmpty()) show(a, fresh, "새로 바뀐 내용")
-              }
-
-              fun showAll(a: android.app.Activity) {
-                  val list = read(a)
-                  if (list.isEmpty()) { android.widget.Toast.makeText(a, "기록이 없어요", android.widget.Toast.LENGTH_SHORT).show(); return }
-                  show(a, list, "최근 업데이트 내용")
-              }
-
-              private fun show(a: android.app.Activity, list: List<Pair<Long, String>>, title: String) {
-                  val f = java.text.SimpleDateFormat("M/d", java.util.Locale.KOREA)
-                  val d = a.resources.displayMetrics.density
-                  val box = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding((20 * d).toInt(), (6 * d).toInt(), (20 * d).toInt(), (6 * d).toInt()) }
-                  for ((t, m) in list.sortedByDescending { it.first }.take(15)) {
-                      box.addView(TextView(a).apply {
-                          text = "• $m"; textSize = 15f; setTextColor(Color.WHITE)
-                          setPadding(0, (5 * d).toInt(), 0, 0)
-                      })
-                      box.addView(TextView(a).apply {
-                          text = f.format(java.util.Date(t * 1000)); textSize = 12f; setTextColor(Ui.DIM)
-                          setPadding((12 * d).toInt(), 0, 0, (4 * d).toInt())
-                      })
-                  }
-                  Dlg(a).setTitle("$title · 버전 ${BuildInfo.BUILD}")
-                      .setView(android.widget.ScrollView(a).apply { addView(box) })
-                      .setPositiveButton("확인", null).show()
-              }
-          }
-
           /** 도크 가운데 통로 (노란 점선 + "통로") */
           class AisleView(c: Context, private val small: Boolean = false) : android.view.View(c) {
               private val d = c.resources.displayMetrics.density
@@ -5586,9 +5532,6 @@ jobs:
           echo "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" | base64 -d > app/a2dock.jks
           # 저장소의 extra/ 폴더(탈리 소스·엑셀 양식) 복사 — yml 크기 제한(512KB) 때문에 따로 둠
           cp -r ../extra/app/. app/
-          # 업데이트 내용 안내용 변경 기록 (시간|내용)
-          mkdir -p app/src/main/assets
-          git -C .. log -40 --no-merges --format='%ct|%s' -- . ':(exclude)control.txt' ':(exclude)*.md' > app/src/main/assets/notes.txt || true
 
       - name: Build info
         working-directory: proj
