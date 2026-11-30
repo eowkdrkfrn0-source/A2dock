@@ -760,6 +760,8 @@ class TallyActivity : ComponentActivity() {
                         (if (changed > 0) " · 씰/TARE 바뀜 $changed" else "") +
                         (if (gone > 0) " · 빠진 번호 $gone" else "") +
                         (if (added == 0 && changed == 0 && gone == 0) " · 바뀐 것 없음" else ""))
+                if (added == 0 && changed == 0 && gone == 0 && fresh.size < total)
+                    out.add("⚠ 예전에 불러온 것과 내용이 똑같아요. 엑셀 이름이 같으면 카톡이 예전 파일을 보낼 수 있어요 → 불러오기 › 최근 파일에서 '번호 ${total}/${total}대'로 뜨는 파일을 고르세요")
                 if (kept.isNotEmpty()) out.add("⚠ $coa: 이미 지정한 ${kept.joinToString { it.cntr }} 이(가) 새 목록에 없어요 (지정은 그대로 둠)")
             }
         }
