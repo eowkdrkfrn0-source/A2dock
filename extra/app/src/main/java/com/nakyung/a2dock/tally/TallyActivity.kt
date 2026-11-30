@@ -640,10 +640,31 @@ class TallyActivity : ComponentActivity() {
             }
             runOnUiThread {
                 for ((name, items) in pdfs) msgs.add(addBooking(name, items))
+                staleList.clear()
                 for ((name, rows) in lists) msgs.add(applyContList(rows, name))
                 rebuildIndex(); saveState()
-                com.nakyung.a2dock.Dlg(this).setTitle("불러오기").setMessage(msgs.joinToString("\n"))
-                    .setPositiveButton("확인", null).show()
+                val stale = ArrayList(staleList); staleList.clear()
+                val retried = autoRetry; autoRetry = false
+                if (stale.isNotEmpty() && !retried) {
+                    // 카톡이 같은 이름의 예전 파일을 보냄 → 폴더에 저장된 최신 파일로 자동 덮어쓰기
+                    Thread {
+                        val found = stale.mapNotNull { (coa, nm, n) -> findNewerList(coa, nm, n) }.distinct()
+                        runOnUiThread {
+                            if (found.isNotEmpty()) {
+                                autoRetry = true
+                                importSources(found.map { f -> Pair<String, () -> InputStream>(f.name) { FileInputStream(f) } })
+                            } else {
+                                com.nakyung.a2dock.Dlg(this).setTitle("불러오기").setMessage(msgs.joinToString("\n") +
+                                    "\n\n폰에 저장된 파일 중에도 번호가 더 많은 게 없어요.\n카톡 채팅방 › 서랍 › 파일에서 새 엑셀을 '저장'한 뒤 다시 공유하거나, 불러오기 › 📂 직접 찾기로 고르세요.")
+                                    .setPositiveButton("확인", null).show()
+                            }
+                        }
+                    }.start()
+                } else {
+                    com.nakyung.a2dock.Dlg(this).setTitle(if (retried) "불러오기 · 최신 파일로 덮어씀" else "불러오기").setMessage(
+                        (if (retried) "카톡이 예전 파일을 보내서, 폰에 저장된 최신 파일로 불러왔어요.\n\n" else "") + msgs.joinToString("\n"))
+                        .setPositiveButton("확인", null).show()
+                }
                 if (screen == "result" || screen == "scan") redraw() else showSetup()
             }
         }.start()
@@ -709,6 +730,40 @@ class TallyActivity : ComponentActivity() {
         return rows.drop(hi + 1).count { (it[cC] ?: "").isNotBlank() }
     }
 
+    /** 카톡이 예전 파일(같은 이름)을 보냈을 때: (발신번호, 파일 이름, 번호 대수) */
+    private val staleList = ArrayList<Triple<String, String, Int>>()
+    private var autoRetry = false
+
+    /** 폴더에서 같은 이름의 엑셀 중 이 발신번호 컨 번호가 더 많이 채워진 최신 파일 찾기 */
+    private fun findNewerList(coa: String, name: String, have: Int): File? {
+        val stem = name.substringBeforeLast('.').trim()
+        fun base(n: String) = n.substringBeforeLast('.').replace(Regex("""\s*[\(\[-]?\d{1,3}[\)\]]?$"""), "").trim()
+        var best: File? = null; var bestN = have
+        for (f in recentFiles()) {
+            if (!f.name.lowercase().endsWith(".xlsx")) continue
+            if (base(f.name) != base(stem) && !f.name.startsWith(stem)) continue
+            val n = try {
+                val sheets = FileInputStream(f).use { XlsxRead.readAll(it) }
+                val rows = sheets.maxByOrNull { contScore(it) } ?: continue
+                contCount(rows, coa)
+            } catch (e: Exception) { continue }
+            if (n > bestN) { bestN = n; best = f }
+        }
+        return best
+    }
+
+    /** 이 발신번호의 컨 번호 채워진 대수 */
+    private fun contCount(rows: List<Map<Int, String>>, coa: String): Int {
+        fun norm(x: String) = x.replace(" ", "").uppercase()
+        val hi = rows.indexOfFirst { r -> r.values.any { norm(it) == "TARE" } && r.values.any { norm(it) in setOf("컨", "컨테이너", "CNTR", "CNTRNO") } }
+        if (hi < 0) return 0
+        val h = rows[hi]
+        fun col(vararg n: String): Int { val st = n.map { norm(it) }.toSet(); return h.entries.firstOrNull { norm(it.value) in st }?.key ?: -1 }
+        val cC = col("컨", "컨테이너", "CNTR", "CNTR NO"); val coaC = col("발신번호", "COA")
+        fun g(r: Map<Int, String>, c: Int) = if (c < 0) "" else r[c] ?: ""
+        return rows.drop(hi + 1).count { g(it, cC).isNotBlank() && (normNum(g(it, coaC)) == coa || (g(it, coaC).isBlank() && bookings.size == 1)) }
+    }
+
     private fun applyContList(rows: List<Map<Int, String>>, src: String = ""): String {
         fun norm(x: String) = x.replace(" ", "").uppercase()
         val hi = rows.indexOfFirst { r -> r.values.any { norm(it) == "TARE" } && r.values.any { norm(it) in setOf("컨", "컨테이너", "CNTR", "CNTRNO") } }
@@ -760,7 +815,8 @@ class TallyActivity : ComponentActivity() {
                         (if (changed > 0) " · 씰/TARE 바뀜 $changed" else "") +
                         (if (gone > 0) " · 빠진 번호 $gone" else "") +
                         (if (added == 0 && changed == 0 && gone == 0) " · 바뀐 것 없음" else ""))
-                if (added == 0 && changed == 0 && gone == 0 && fresh.size < total)
+                if (added == 0 && changed == 0 && gone == 0 && fresh.size < total) staleList.add(Triple(coa, src, fresh.size))
+                if (added == 0 && changed == 0 && gone == 0 && fresh.size < total && !autoRetry)
                     out.add("⚠ 예전에 불러온 것과 내용이 똑같아요. 엑셀 이름이 같으면 카톡이 예전 파일을 보낼 수 있어요 → 불러오기 › 최근 파일에서 '번호 ${total}/${total}대'로 뜨는 파일을 고르세요")
                 if (kept.isNotEmpty()) out.add("⚠ $coa: 이미 지정한 ${kept.joinToString { it.cntr }} 이(가) 새 목록에 없어요 (지정은 그대로 둠)")
             }
