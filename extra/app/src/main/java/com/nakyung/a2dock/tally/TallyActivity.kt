@@ -84,7 +84,8 @@ class Booking(val coa: String, var plName: String, var items: List<Item>) {
 }
 
 class CInfo(val cntr: String, val seal: String, val tare: String)
-class CList(val coa: String, val conts: List<CInfo>, val bk: String, val carrier: String, val size: String, val date: String, val src: String = "")
+/** total = 엑셀에 있는 컨테이너 줄 수(번호가 아직 안 나온 빈 줄 포함) */
+class CList(val coa: String, val conts: List<CInfo>, val bk: String, val carrier: String, val size: String, val date: String, val src: String = "", val total: Int = 0)
 
 /** 5개 묶음 */
 class Group(val coa: String, val bds: MutableList<Int>, var cntr: String = "")
@@ -421,7 +422,7 @@ class TallyActivity : ComponentActivity() {
     }
 
     private fun booking(coa: String) = bookings.firstOrNull { it.coa == coa }
-    private fun cap(coa: String) = clists[coa]?.conts?.size ?: 0
+    private fun cap(coa: String) = clists[coa]?.let { maxOf(it.total, it.conts.size) } ?: 0
     private fun inRange(coa: String, bd: Int): Boolean { val r = ranges[coa] ?: return true; return bd in r[0]..r[1] }
     private fun rangeCount(b: Booking): Int { val r = ranges[b.coa] ?: return b.items.size; return b.items.count { it.bd in r[0]..r[1] } }
     private fun groupLabel(g: Group): String = "${g.coa}-${groups.filter { it.coa == g.coa }.indexOf(g) + 1}묶음"
@@ -520,7 +521,7 @@ class TallyActivity : ComponentActivity() {
         val bySrc = clists.values.groupBy { it.src }
         for ((src, cls) in bySrc) {
             val nm = if (src.isEmpty()) "컨테이너 목록" else src
-            dc.addView(docRow("📊", nm, "컨 목록 · " + cls.joinToString(", ") { "${it.coa} ${it.conts.size}대" }) {
+            dc.addView(docRow("📊", nm, "컨 목록 · " + cls.joinToString(", ") { "${it.coa} " + (if (it.conts.size < cap(it.coa)) "번호 ${it.conts.size}/${cap(it.coa)}대" else "${it.conts.size}대") }) {
                 com.nakyung.a2dock.Dlg(this).setTitle("컨 목록 삭제")
                     .setMessage("$nm\n\n컨 목록을 지웁니다. (탈리 기록은 그대로)")
                     .setPositiveButton("삭제") { _, _ ->
@@ -710,7 +711,8 @@ class TallyActivity : ComponentActivity() {
         val coaC = col("발신번호", "COA"); val bkC = col("BK", "BK NO"); val lineC = col("LINE", "선사")
         val sizeC = col("사이즈", "SIZE"); val dateC = col("작업일자")
         fun g(r: Map<Int, String>, c: Int) = if (c < 0) "" else r[c] ?: ""
-        val data = rows.drop(hi + 1).filter { g(it, cC).isNotBlank() }
+        // 컨 번호가 아직 안 나온 빈 줄도 대수로 셈 (발신번호·BK 칸이 있는 줄)
+        val data = rows.drop(hi + 1).filter { g(it, cC).isNotBlank() || g(it, coaC).isNotBlank() || g(it, bkC).isNotBlank() }
         if (data.isEmpty()) return "컨 목록: 컨테이너 줄 없음"
         val byCoa = data.groupBy { normNum(g(it, coaC)) }
         val out = ArrayList<String>()
@@ -718,15 +720,37 @@ class TallyActivity : ComponentActivity() {
             val coa = if (coa0.isEmpty() && bookings.size == 1) bookings[0].coa else coa0
             val f = rs.first()
             val z = normNum(g(f, sizeC))
+            val seen = HashSet<String>()
+            val fresh = rs.filter { g(it, cC).isNotBlank() }
+                .map { CInfo(g(it, cC).trim().uppercase().replace(" ", ""), normNum(g(it, sC)), normNum(g(it, tC))) }
+                .filter { seen.add(it.cntr) }
+            val old = clists[coa]
+            // 이미 묶음에 지정된 컨이 새 목록에 없으면 지우지 않고 남김
+            val kept = old?.conts?.filter { c -> c.cntr !in seen && groups.any { it.coa == coa && it.cntr == c.cntr } } ?: emptyList()
+            val conts = fresh + kept
+            val total = maxOf(rs.size, conts.size)
+            fun keep(a: String, b: String?) = a.ifEmpty { b ?: "" }
             clists[coa] = CList(
-                coa,
-                rs.map { CInfo(g(it, cC).trim().uppercase(), normNum(g(it, sC)), normNum(g(it, tC))) },
-                normNum(g(f, bkC)), g(f, lineC).trim(),
-                if (z.isNotEmpty() && z.all { it.isDigit() }) "$z'" else z,
-                if (g(f, dateC).isNotBlank()) serialToYmd(g(f, dateC)) else "",
-                src
+                coa, conts,
+                keep(normNum(g(f, bkC)), old?.bk), keep(g(f, lineC).trim(), old?.carrier),
+                keep(if (z.isNotEmpty() && z.all { it.isDigit() }) "$z'" else z, old?.size),
+                keep(if (g(f, dateC).isNotBlank()) serialToYmd(g(f, dateC)) else "", old?.date),
+                src, total
             )
-            out.add("$coa ${rs.size}대")
+            val nums = "번호 ${fresh.size}/${total}대" + if (fresh.size < total) " (${total - fresh.size}대는 번호 나오면 다시 올리기)" else ""
+            if (old == null) out.add("$coa $nums")
+            else {
+                val oldMap = old.conts.associateBy { it.cntr }
+                val added = fresh.count { it.cntr !in oldMap }
+                val changed = fresh.count { c -> oldMap[c.cntr]?.let { it.seal != c.seal || it.tare != c.tare } == true }
+                val gone = old.conts.count { it.cntr !in seen } - kept.size
+                out.add("$coa 최신화 · $nums" +
+                        (if (added > 0) " · 새 번호 +$added" else "") +
+                        (if (changed > 0) " · 씰/TARE 바뀜 $changed" else "") +
+                        (if (gone > 0) " · 빠진 번호 $gone" else "") +
+                        (if (added == 0 && changed == 0 && gone == 0) " · 바뀐 것 없음" else ""))
+                if (kept.isNotEmpty()) out.add("⚠ $coa: 이미 지정한 ${kept.joinToString { it.cntr }} 이(가) 새 목록에 없어요 (지정은 그대로 둠)")
+            }
         }
         return "컨 목록: " + out.joinToString(", ")
     }
@@ -1336,7 +1360,7 @@ class TallyActivity : ComponentActivity() {
             "carrier" -> cl?.carrier ?: ""
             "bk" -> cl?.bk ?: ""
             "size" -> cl?.size?.takeIf { it.isNotEmpty() } ?: "20'"
-            "existing" -> if (cl != null && b != null && cl.conts.isNotEmpty()) (b.items.size / cl.conts.size - per).toString() else ""
+            "existing" -> if (cl != null && b != null && cap(coa) > 0) (b.items.size / cap(coa) - per).toString() else ""
             else -> ""
         }
     }
@@ -1358,8 +1382,14 @@ class TallyActivity : ComponentActivity() {
         var m = list.filter { it.cntr.endsWith(q) }
         if (m.isEmpty()) m = list.filter { it.cntr.contains(q) }
         if (m.isEmpty()) {
+            if (q.length >= 10 && list.size < cap(coa)) {
+                // 컨 번호가 아직 다 안 나온 목록: 전체 번호로 직접 지정 가능 (목록 최신화하면 씰/TARE 채워짐)
+                val other = groups.firstOrNull { it !== self && it.coa == coa && it.cntr == q }
+                if (other != null) return Pair(null, "✗ $q 이미 ${groupLabel(other)}에 지정됨")
+                return Pair(q, "✔ $q (목록에 아직 없음)")
+            }
             return if (list.isEmpty() && q.length >= 10) Pair(q, "✔ $q (목록 없음)")
-            else Pair(null, "✗ $coa 목록에 없음")
+            else Pair(null, "✗ $coa 목록에 없음" + if (list.size < cap(coa)) " · 전체 번호 입력 또는 목록 최신화" else "")
         }
         if (m.size > 1) return Pair(null, "여러 개: " + m.joinToString { it.cntr })
         val c = m[0]
@@ -1466,7 +1496,7 @@ class TallyActivity : ComponentActivity() {
             val cl = clists[b.coa]
             if (cl != null) {
                 val used = gs.count { it.cntr.isNotEmpty() }
-                cd.addView(section("컨테이너 목록 (${cl.conts.size}대 · 지정 $used)"))
+                cd.addView(section("컨테이너 목록 (" + (if (cl.conts.size < cap(b.coa)) "번호 ${cl.conts.size}/${cap(b.coa)}대" else "${cl.conts.size}대") + " · 지정 $used)"))
                 for ((ci, c) in cl.conts.withIndex()) {
                     val g = gs.firstOrNull { it.cntr == c.cntr }
                     val line = label("${ci + 1}. ${c.cntr}   씰 ${c.seal}   ${c.tare}\n      " +
@@ -2070,7 +2100,7 @@ class TallyActivity : ComponentActivity() {
         val ca = JSONArray()
         for (c in clists.values) {
             ca.put(JSONObject().apply {
-                put("coa", c.coa); put("bk", c.bk); put("carrier", c.carrier); put("size", c.size); put("date", c.date); put("src", c.src)
+                put("coa", c.coa); put("bk", c.bk); put("carrier", c.carrier); put("size", c.size); put("date", c.date); put("src", c.src); put("total", c.total)
                 put("conts", JSONArray(c.conts.map { JSONArray(listOf(it.cntr, it.seal, it.tare)) }))
             })
         }
@@ -2115,7 +2145,7 @@ class TallyActivity : ComponentActivity() {
                 val co = ca.getJSONObject(i)
                 val arr = co.getJSONArray("conts")
                 val conts = (0 until arr.length()).map { k -> val a = arr.getJSONArray(k); CInfo(a.getString(0), a.getString(1), a.getString(2)) }
-                clists[co.getString("coa")] = CList(co.getString("coa"), conts, co.optString("bk"), co.optString("carrier"), co.optString("size"), co.optString("date"), co.optString("src"))
+                clists[co.getString("coa")] = CList(co.getString("coa"), conts, co.optString("bk"), co.optString("carrier"), co.optString("size"), co.optString("date"), co.optString("src"), co.optInt("total", conts.size))
             }
             ranges.clear()
             val ra = o.optJSONObject("ranges")
