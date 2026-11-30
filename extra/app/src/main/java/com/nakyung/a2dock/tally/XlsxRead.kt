@@ -96,6 +96,22 @@ object XlsxRead {
         return rows
     }
 
+    /** 모든 시트 (sheet1, sheet2 … 순서) */
+    fun readAll(ins: InputStream): List<List<Map<Int, String>>> {
+        val files = HashMap<String, ByteArray>()
+        ZipInputStream(ins).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                if (e.name == "xl/sharedStrings.xml" || e.name.startsWith("xl/worksheets/sheet"))
+                    files[e.name] = z.readBytes()
+            }
+        }
+        val sst = files["xl/sharedStrings.xml"]?.let { parseSst(it) } ?: emptyList()
+        return files.keys.filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
+            .sortedBy { it.removePrefix("xl/worksheets/sheet").removeSuffix(".xml").toIntOrNull() ?: 999 }
+            .map { parseSheet(files[it]!!, sst) }
+    }
+
     fun read(ins: InputStream): List<Map<Int, String>> {
         val files = HashMap<String, ByteArray>()
         ZipInputStream(ins).use { z ->

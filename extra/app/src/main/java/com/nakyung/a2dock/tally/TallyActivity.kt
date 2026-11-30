@@ -630,7 +630,9 @@ class TallyActivity : ComponentActivity() {
                         val items = parsePl(text)
                         if (items.isEmpty()) msgs.add("$name: LOT 번호 없음") else pdfs.add(Pair(name, items))
                     } else if (bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
-                        lists.add(Pair(name, XlsxRead.read(ByteArrayInputStream(bytes))))
+                        // 시트가 여러 개면 컨 번호가 가장 많이 채워진 시트를 씀
+                        val sheets = XlsxRead.readAll(ByteArrayInputStream(bytes))
+                        lists.add(Pair(name, sheets.maxByOrNull { contScore(it) } ?: emptyList()))
                     } else msgs.add("$name: PDF·엑셀(xlsx)만 됩니다")
                 } catch (e: Exception) {
                     msgs.add("$name: 읽기 실패 ${e.message}")
@@ -698,6 +700,15 @@ class TallyActivity : ComponentActivity() {
             .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(millis))
     }
 
+    /** 컨 목록 시트 점수: 컨 번호가 채워진 줄 수 (제목 줄 없으면 -1) */
+    private fun contScore(rows: List<Map<Int, String>>): Int {
+        fun norm(x: String) = x.replace(" ", "").uppercase()
+        val hi = rows.indexOfFirst { r -> r.values.any { norm(it) == "TARE" } && r.values.any { norm(it) in setOf("컨", "컨테이너", "CNTR", "CNTRNO") } }
+        if (hi < 0) return -1
+        val cC = rows[hi].entries.firstOrNull { norm(it.value) in setOf("컨", "컨테이너", "CNTR", "CNTRNO") }?.key ?: return -1
+        return rows.drop(hi + 1).count { (it[cC] ?: "").isNotBlank() }
+    }
+
     private fun applyContList(rows: List<Map<Int, String>>, src: String = ""): String {
         fun norm(x: String) = x.replace(" ", "").uppercase()
         val hi = rows.indexOfFirst { r -> r.values.any { norm(it) == "TARE" } && r.values.any { norm(it) in setOf("컨", "컨테이너", "CNTR", "CNTRNO") } }
@@ -752,7 +763,7 @@ class TallyActivity : ComponentActivity() {
                 if (kept.isNotEmpty()) out.add("⚠ $coa: 이미 지정한 ${kept.joinToString { it.cntr }} 이(가) 새 목록에 없어요 (지정은 그대로 둠)")
             }
         }
-        return "컨 목록: " + out.joinToString(", ")
+        return "컨 목록 (${src.ifEmpty { "파일" }})\n" + out.joinToString("\n")
     }
 
     // ---------- 최근 파일 ----------
