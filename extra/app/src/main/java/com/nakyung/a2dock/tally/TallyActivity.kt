@@ -817,6 +817,7 @@ class TallyActivity : ComponentActivity() {
         if (files.isEmpty()) root.addView(label("다운로드 폴더에 최근 PDF·엑셀이 없습니다.", 15f, GOLD))
         val tf = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.KOREA)
         val checks = ArrayList<Pair<CheckBox, File>>()
+        val previews = ArrayList<Pair<CheckBox, File>>()
         for (f in files) {
             val icon = if (f.name.lowercase().endsWith(".pdf")) "📄" else "📊"
             val cb = CheckBox(this).apply {
@@ -829,6 +830,7 @@ class TallyActivity : ComponentActivity() {
                     .apply { setMargins(0, dp(4), 0, dp(4)) }
             }
             checks.add(Pair(cb, f)); root.addView(cb)
+            if (f.name.lowercase().endsWith(".xlsx")) previews.add(Pair(cb, f))
         }
         root.addView(btn("✔  체크한 파일 불러오기", TEAL) {
             val sel = checks.filter { it.first.isChecked }.map { it.second }
@@ -838,8 +840,37 @@ class TallyActivity : ComponentActivity() {
                 importSources(sel.map { f -> Pair<String, () -> InputStream>(f.name) { FileInputStream(f) } })
             }
         })
+        root.addView(btn("📂 목록에 없는 파일 직접 찾기", GREY_BTN) {
+            screen = "setup"
+            pickFiles.launch(arrayOf("*/*"))
+        })
         root.addView(btn("뒤로") { showSetup() })
         page(root)
+        // 엑셀마다 컨 번호가 몇 대 채워졌는지 미리 보여줌 (어느 파일이 최신인지 헷갈리지 않게)
+        Thread {
+            for ((cb, f) in previews) {
+                val sum = try {
+                    val sheets = FileInputStream(f).use { XlsxRead.readAll(it) }
+                    contSummary(sheets.maxByOrNull { contScore(it) } ?: emptyList())
+                } catch (e: Exception) { "" }
+                if (sum.isNotEmpty()) runOnUiThread { if (screen == "recent") cb.text = "${cb.text}\n      🚛 $sum" }
+            }
+        }.start()
+    }
+
+    /** 컨 목록 요약 (발신번호별 번호 채워진 대수/전체) */
+    private fun contSummary(rows: List<Map<Int, String>>): String {
+        fun norm(x: String) = x.replace(" ", "").uppercase()
+        val hi = rows.indexOfFirst { r -> r.values.any { norm(it) == "TARE" } && r.values.any { norm(it) in setOf("컨", "컨테이너", "CNTR", "CNTRNO") } }
+        if (hi < 0) return ""
+        val h = rows[hi]
+        fun col(vararg n: String): Int { val st = n.map { norm(it) }.toSet(); return h.entries.firstOrNull { norm(it.value) in st }?.key ?: -1 }
+        val cC = col("컨", "컨테이너", "CNTR", "CNTR NO"); val coaC = col("발신번호", "COA"); val bkC = col("BK", "BK NO")
+        fun g(r: Map<Int, String>, c: Int) = if (c < 0) "" else r[c] ?: ""
+        val data = rows.drop(hi + 1).filter { g(it, cC).isNotBlank() || g(it, coaC).isNotBlank() || g(it, bkC).isNotBlank() }
+        return data.groupBy { normNum(g(it, coaC)) }.entries.joinToString("  ") { (c, rs) ->
+            "${c.ifEmpty { "?" }} 번호 ${rs.count { g(it, cC).isNotBlank() }}/${rs.size}대"
+        }
     }
 
     // ======================= 스캔 화면 =======================
