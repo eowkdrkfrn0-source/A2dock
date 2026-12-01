@@ -425,7 +425,46 @@ class TallyActivity : ComponentActivity() {
     private fun cap(coa: String) = clists[coa]?.let { maxOf(it.total, it.conts.size) } ?: 0
     private fun inRange(coa: String, bd: Int): Boolean { val r = ranges[coa] ?: return true; return bd in r[0]..r[1] }
     private fun rangeCount(b: Booking): Int { val r = ranges[b.coa] ?: return b.items.size; return b.items.count { it.bd in r[0]..r[1] } }
-    private fun groupLabel(g: Group): String = "${g.coa}-${groups.filter { it.coa == g.coa }.indexOf(g) + 1}묶음"
+    /** 묶음 번호 시작 (발신번호마다 직접 지정, 기본 1) — 비슷한 제품끼리 구분용 */
+    private fun gStart(coa: String): Int = hdr[coa]?.get("gstart")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+    private fun groupLabel(g: Group): String = "${g.coa}-${groups.filter { it.coa == g.coa }.indexOf(g) + gStart(g.coa)}묶음"
+
+    private fun askGStart(coa: String) {
+        val c = cap(coa).takeIf { it > 0 } ?: groups.count { it.coa == coa }.coerceAtLeast(1)
+        // 다른 발신번호 다음 번호를 기본으로 추천
+        val next = bookings.filter { it.coa != coa }.maxOfOrNull { gStart(it.coa) + (cap(it.coa).takeIf { n -> n > 0 } ?: 1) } ?: 1
+        val e = styleField(EditText(this).apply {
+            setText(gStart(coa).toString()); inputType = InputType.TYPE_CLASS_NUMBER; textSize = 22f; selectAll()
+        })
+        val info = label("", 15f, SUB)
+        fun upd() {
+            val st = e.text.toString().toIntOrNull()?.takeIf { it > 0 } ?: 1
+            val clash = bookings.filter { it.coa != coa }.firstOrNull { o ->
+                val os = gStart(o.coa); val oe = os + (cap(o.coa).takeIf { it > 0 } ?: 1) - 1
+                st <= oe && st + c - 1 >= os
+            }
+            info.text = "→ ${st}묶음 ~ ${st + c - 1}묶음 (${c}대)" + (clash?.let { "\n⚠ ${it.coa}(${gStart(it.coa)}~)와 번호가 겹쳐요" } ?: "")
+            info.setTextColor(if (clash != null) GOLD else GREEN)
+        }
+        e.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(x: android.text.Editable?) = upd()
+            override fun beforeTextChanged(x: CharSequence?, a: Int, b: Int, d: Int) {}
+            override fun onTextChanged(x: CharSequence?, a: Int, b: Int, d: Int) {}
+        })
+        upd()
+        val box = vbox().apply { setPadding(dp(20), dp(6), dp(20), 0); addView(label("$coa 몇 번 묶음부터 시작할까요?", 15f, Color.WHITE)); addView(e); addView(info) }
+        com.nakyung.a2dock.Dlg(this).setTitle("묶음 번호 지정").setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                val st = e.text.toString().toIntOrNull()?.takeIf { it > 0 } ?: 1
+                hdr.getOrPut(coa) { HashMap() }["gstart"] = st.toString()
+                saveState(); redraw()
+            }
+            .setNeutralButton("이어서 ($next~)") { _, _ ->
+                hdr.getOrPut(coa) { HashMap() }["gstart"] = next.toString()
+                saveState(); redraw()
+            }
+            .setNegativeButton("취소", null).show()
+    }
     private fun scannedCount(coa: String) = groups.filter { it.coa == coa }.sumOf { it.bds.size }
 
     // ======================= 설정 화면 =======================
@@ -495,6 +534,11 @@ class TallyActivity : ComponentActivity() {
                 cd.addView(label("📦 기존화물·BD ${hval(b.coa, "existing")}" + if (rem != 0) "  ⚠ ${b.items.size}÷${c} 안 나눠짐" else "", 14f,
                     if (rem != 0) GOLD else SUB))
             }
+            val gs0 = gStart(b.coa); val gc0 = c.takeIf { it > 0 } ?: 1
+            cd.addView(row(
+                label("🔢 묶음 번호 ${gs0}~${gs0 + gc0 - 1}", 16f, Color.WHITE, true).apply { gravity = Gravity.CENTER_VERTICAL },
+                btn("번호 지정") { askGStart(b.coa) }.apply { minHeight = dp(42); textSize = 14f }
+            ))
             cd.addView(label(b.plName, 11f, Color.rgb(110, 118, 134)))
             root.addView(cd)
         }
@@ -1552,7 +1596,7 @@ class TallyActivity : ComponentActivity() {
                     layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(6)) }
                 }
                 groupViews[g] = gc
-                gc.addView(label("${gi + 1}묶음  ·  ${g.bds.size}/$per  ·  ${fmt(kg)}kg", 16f, Color.WHITE, true))
+                gc.addView(label("${gi + gStart(b.coa)}묶음  ·  ${g.bds.size}/$per  ·  ${fmt(kg)}kg", 16f, Color.WHITE, true))
                 val tv = label(g.bds.sorted().joinToString("  ") { "#$it" } + "   ✎", 15f, BLUE)
                 tv.setOnClickListener {
                     val arr = g.bds.sorted()
@@ -1600,7 +1644,7 @@ class TallyActivity : ComponentActivity() {
                 for ((ci, c) in cl.conts.withIndex()) {
                     val g = gs.firstOrNull { it.cntr == c.cntr }
                     val line = label("${ci + 1}. ${c.cntr}   씰 ${c.seal}   ${c.tare}\n      " +
-                            (if (g != null) "→ ${gs.indexOf(g) + 1}묶음 ✔" else "미지정"), 14f,
+                            (if (g != null) "→ ${gs.indexOf(g) + gStart(b.coa)}묶음 ✔" else "미지정"), 14f,
                         if (g != null) GREEN else Color.WHITE, g != null)
                     line.background = round(if (g != null) Color.argb(90, 16, 170, 150) else FIELD, 10)
                     line.setPadding(dp(10), dp(6), dp(10), dp(6))
