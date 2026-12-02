@@ -2762,7 +2762,7 @@ jobs:
                           provider = p
                           val preview = Preview.Builder().build().also { it.setSurfaceProvider(pv.surfaceProvider) }
                           val rs = ResolutionSelector.Builder()
-                              .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                              .setResolutionStrategy(ResolutionStrategy(Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                               .build()
                           val an = ImageAnalysis.Builder().setResolutionSelector(rs)
                               .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
@@ -2788,13 +2788,17 @@ jobs:
                   val img = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
                   barRec.process(img).addOnCompleteListener { bt ->
                       var found: Parsed? = null
+                      val raws = ArrayList<String>()
                       if (bt.isSuccessful) {
                           for (b in bt.result) {
                               val raw = b.rawValue ?: continue
-                              found = Labels.fromBarcode(raw)
+                              raws.add(raw)
+                              // 라벨 종류 규칙 → 안 맞으면 사무실 목록 LOT가 바코드 안에 들어 있는지
+                              found = Labels.fromBarcode(raw) ?: barcodeByRefs(raw)
                               if (found != null) break
                           }
                       }
+                      if (raws.isNotEmpty()) lastBar = raws.joinToString(" ")
                       val f = found
                       if (f != null) {
                           proxy.close()
@@ -2802,7 +2806,7 @@ jobs:
                       } else {
                           textRec.process(img)
                               .addOnSuccessListener { t ->
-                                  lastText = t.text
+                                  lastText = (if (lastBar.isNotEmpty()) "$lastBar\n" else "") + t.text
                                   Labels.fromText(t.text)?.let { onParsed(it, false) }
                               }
                               .addOnCompleteListener { proxy.close() }
@@ -2832,6 +2836,14 @@ jobs:
               }
 
               private var lastAddLot = ""
+              /** 최근 읽힌 바코드 값 (글자 고르기에 같이 보여줌) */
+              private var lastBar = ""
+              private fun barcodeByRefs(raw: String): Parsed? {
+                  if (refs.isEmpty()) return null
+                  val c = raw.uppercase().filter { it.isLetterOrDigit() }
+                  val k = refs.keys.filter { it.length >= 6 }.firstOrNull { k -> c.contains(k.uppercase().filter { ch -> ch.isLetterOrDigit() }) } ?: return null
+                  return Parsed(mkOf(k), k)
+              }
               private fun nearLot(a: String, b: String): Boolean {
                   if (a.length != b.length || a == b) return false
                   return a.indices.count { a[it] != b[it] } <= 1
@@ -4346,6 +4358,10 @@ jobs:
                   val r = raw.trim().uppercase()
                   if (Regex("S1\\d{9}").matches(r)) return Parsed("Gates", r)
                   if (Regex("PL\\d{8}").matches(r)) return Parsed("Semperflex", r)
+                  // 바코드에 다른 값이 앞뒤로 붙어 있어도 LOT 부분만 찾기
+                  val c = r.filter { it.isLetterOrDigit() }
+                  Regex("PL\\d{8}").find(c)?.let { return Parsed("Semperflex", it.value) }
+                  Regex("(?<![0-9])S1\\d{9}(?![0-9])").find(c)?.let { return Parsed("Gates", it.value) }
                   return null
               }
 
