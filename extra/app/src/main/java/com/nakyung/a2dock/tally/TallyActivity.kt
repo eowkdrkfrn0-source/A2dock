@@ -1250,6 +1250,43 @@ class TallyActivity : ComponentActivity() {
         return if (m.size == 1) m[0] else null
     }
 
+    /** 번호 → LOT 끝 15자리 (비슷한 번호 오인식 검사용) */
+    private val keyCore = HashMap<String, String>()
+
+    private fun similarCore(a: String, b: String): Boolean {
+        if (a.length != b.length || a == b) return a == b
+        var d = 0
+        for (i in a.indices) if (a[i] != b[i]) { d++; if (d > 2) return false }
+        return true
+    }
+
+    /**
+     * 라벨 하나에서 숫자 한두 개를 잘못 읽어 옆 번호(연속 LOT)로 인식되는 경우 막기.
+     * - 비슷한 LOT의 이미 찍은 라벨이 1초 안에 보였으면 → 그 라벨을 잘못 읽은 것 → 무시
+     * - 비슷한 LOT의 안 찍은 번호도 같이 읽히고 있으면 → 훨씬 많이 읽힌 쪽만 인정
+     */
+    private fun looksMisread(key: String, core: String, cnt: Int, now: Long): Boolean {
+        for ((k2, l2) in seen) {
+            if (k2 == key || l2.isEmpty()) continue
+            val c2 = keyCore[k2] ?: continue
+            if (!similarCore(core, c2)) continue
+            val last = l2.last()
+            if (history.contains(k2)) {
+                if (now - last < 1000) {
+                    notice("mis$key", "LOT를 다시 비춰주세요 (비슷한 번호 오인식 방지)", GOLD, error = false, silent = true)
+                    return true
+                }
+            } else {
+                val o = l2.count { now - it <= WINDOW_MS }
+                if (o > 0 && (cnt < CONFIRM + 2 || cnt < o * 2)) {
+                    notice("mis$key", "LOT가 흐릿해요 — 조금 더 가까이", GOLD, error = false, silent = true)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private var multiUntil = 0L
     private var lastMultiBeep = 0L
     private val MULTI_HOLD_MS = 700L
@@ -1286,8 +1323,10 @@ class TallyActivity : ComponentActivity() {
             val list = seen.getOrPut(key) { mutableListOf() }
             list.add(now)
             list.removeAll { now - it > WINDOW_MS }
+            if (r != null) keyCore[key] = r.second.core
             val need = if (r != null) CONFIRM else 4
             if (list.size < need) continue
+            if (r != null && !history.contains(key) && looksMisread(key, r.second.core, list.size, now)) continue
             when {
                 r != null -> handleConfirmed(r.first, r.second)
                 unknown -> notice(key, "⚠ 패킹리스트에 없는 LOT …${core.drop(1)}", RED, error = true)
