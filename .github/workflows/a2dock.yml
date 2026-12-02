@@ -377,7 +377,16 @@ jobs:
                       screen = "splash"
                       var done = false
                       setContentView(SplashView(this) {
-                          if (!done) { done = true; openTab("home"); if (Fb.enabled) askName() }
+                          if (!done) {
+                              done = true; openTab("home"); if (Fb.enabled) askName()
+                              // 끊긴 곳에서 이어하기: 1시간 안에 한울·탈리 작업 화면에서 꺼졌으면 그 화면으로
+                              val nv = getSharedPreferences("nav", MODE_PRIVATE)
+                              val act = nv.getString("act", "") ?: ""; val scr = nv.getString("scr", "") ?: ""
+                              if (System.currentTimeMillis() - nv.getLong("t", 0L) < 60 * 60 * 1000L) {
+                                  if (act == "rack" && scr in setOf("place", "out", "move", "scan", "review")) openTab("rack")
+                                  else if (act == "tally" && scr in setOf("scan", "result")) openTab("tally")
+                              }
+                          }
                       }.also { Th.keep(it) })
                   } else {
                       openTab(tab0 ?: "home")
@@ -399,6 +408,7 @@ jobs:
 
               override fun onPause() {
                   Gate.pause(this)
+                  getSharedPreferences("nav", MODE_PRIVATE).edit().putString("act", "main").putLong("t", System.currentTimeMillis()).apply()
                   handler.removeCallbacks(autoTick)
                   dockGen++
                   super.onPause()
@@ -1445,10 +1455,11 @@ jobs:
                   root.addView(section("앱"))
                   val ac = card()
                   ac.addView(row(
-                      label("버전 ${BuildInfo.BUILD}", 14f, SUB).apply { gravity = Gravity.CENTER_VERTICAL },
+                      label("버전 ${BuildInfo.BUILD}", 14f, SUB).apply { gravity = Gravity.CENTER_VERTICAL; setOnClickListener { Users.tapVersion(this@MainActivity) { showHome() } } },
                       btn("업데이트 확인") { Gate.check(true) }
                   ))
                   ac.addView(btn(if (Th.light) "🌙 어두운 화면" else "☀ 밝은 화면") { Th.set(this, !Th.light); showHome() })
+                  if (Users.isAdmin(this)) ac.addView(btn("👥 사용자 관리") { Users.showList(this) })
                   root.addView(ac)
                   tabPage(root, "home")
               }
@@ -1511,6 +1522,13 @@ jobs:
                           val memo = h.optString("memo"); val bl = h.optString("bl"); val who = h.optString("who")
                           c.addView(label(t.drop(11) + " · 📍" + (if (k == "이동" && memo.isNotBlank()) memo else h.optString("loc").ifBlank { "-" }) +
                               (if (bl.isNotBlank()) " · B/L $bl" else "") + (if (who.isNotBlank()) " · 👤$who" else ""), 13f, SUB))
+                          if (k == "출고" || k == "삭제") {
+                              c.addView(label("↩ 잘못했으면 눌러서 되살리기", 12f, GOLD))
+                              c.setOnClickListener {
+                                  startActivity(Intent(this, RackActivity::class.java).putExtra("restore", h.toString()))
+                                  overridePendingTransition(0, 0)
+                              }
+                          }
                           root.addView(c)
                       }
                   }
@@ -1682,16 +1700,7 @@ jobs:
               }
 
               private fun askName() {
-                  if (Fb.userName(this).isNotBlank()) return
-                  val e = EditText(this).apply { hint = "이름 (예: 윤나경)"; inputType = InputType.TYPE_CLASS_TEXT }
-                  val d = Dlg(this).setTitle("사용자 이름")
-                      .setMessage("입출고 기록에 누가 했는지 남아요. 처음 한 번만 입력하세요.")
-                      .setView(e).setCancelable(false).setPositiveButton("확인", null).show()
-                  d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                      val n = e.text.toString().trim()
-                      if (n.isEmpty()) toast("이름을 입력하세요")
-                      else { getSharedPreferences("rack", MODE_PRIVATE).edit().putString("user", n).apply(); d.dismiss(); refreshTab() }
-                  }
+                  Users.askName(this, "입출고 기록에 누가 했는지 남아요. 처음 한 번만 입력하세요.\n(다른 사람과 같은 이름은 못 써요)", false) { refreshTab() }
               }
 
               private fun load() {
@@ -1789,6 +1798,7 @@ jobs:
           import android.provider.Settings
           import android.widget.Toast
           import androidx.core.content.FileProvider
+          import org.json.JSONObject
           import java.io.File
 
           /**
@@ -1796,6 +1806,225 @@ jobs:
            * - 인터넷이 끊기면 바로 "인터넷 연결 필요" 창 (다시 시도 / 종료)
            * - 새 버전이 있으면 "업데이트 필요" 창 (업데이트 / 종료) → 업데이트 안 하면 못 씀
            */
+          /**
+           * 사용자 관리: 폰마다 접속 신호(1분), 사용자 목록(온라인·몇 분 전·버전), 중복 이름 금지, 특정 폰 차단, 관리자
+           * 서버: users/{폰ID} = {name, model, ver, seen, since} · admin = 관리자 폰ID · blocked/{폰ID} = true
+           */
+          object Users {
+              private val main = Handler(Looper.getMainLooper())
+              private var act: Activity? = null
+              /** 관리자 비밀번호 (원문 대신 해시만 보관) */
+              private const val PW_HASH = "25812815b3167aff174e7bb99892d7aea7362292d7201a22bcdaa185113f2a6e"
+              private var blockDlg: AlertDialog? = null
+              private var nameDlg: AlertDialog? = null
+              private var taps = 0
+              private var lastTap = 0L
+              private val beatRun = object : Runnable {
+                  override fun run() { beat(); main.postDelayed(this, 60_000) }
+              }
+
+              fun devId(c: Context): String = (try { Settings.Secure.getString(c.contentResolver, Settings.Secure.ANDROID_ID) } catch (e: Exception) { null } ?: "x")
+                  .uppercase().filter { it.isLetterOrDigit() }.take(16).ifEmpty { "X" }
+              private fun prefs(c: Context) = c.getSharedPreferences("users", Context.MODE_PRIVATE)
+              fun isAdmin(c: Context) = prefs(c).getBoolean("admin", false)
+              private fun norm(n: String) = n.replace(" ", "").lowercase()
+
+              fun resume(a: Activity) {
+                  act = a
+                  if (prefs(a).getBoolean("blocked", false)) showBlocked(a)
+                  main.removeCallbacks(beatRun); main.post(beatRun)
+              }
+              fun pause(a: Activity) { if (act === a) { act = null; main.removeCallbacks(beatRun) } }
+
+              /** 접속 신호 보내고 관리자·차단·이름 겹침 확인 */
+              private fun beat() {
+                  val a = act ?: return
+                  if (!Fb.enabled) return
+                  val c = a.applicationContext
+                  val id = devId(c)
+                  val name = Fb.userName(c)
+                  Thread {
+                      try {
+                          val body = JSONObject()
+                          if (name.isNotBlank()) body.put("users/$id/name", name)
+                          body.put("users/$id/model", Build.MODEL ?: "")
+                          body.put("users/$id/ver", BuildInfo.BUILD)
+                          body.put("users/$id/seen", JSONObject().put(".sv", "timestamp"))
+                          if (!prefs(c).getBoolean("since", false)) body.put("users/$id/since", JSONObject().put(".sv", "timestamp"))
+                          Fb.patchRoot(body)
+                          prefs(c).edit().putBoolean("since", true).apply()
+                          val admin = Fb.get("admin").trim().trim('"') == id
+                          val blocked = Fb.get("blocked/$id").trim() == "true"
+                          // 이름 겹침: 같은 이름을 먼저 쓴 폰이 있으면 이 폰은 새 이름
+                          var clash = false
+                          if (name.isNotBlank()) {
+                              val us = try { JSONObject(Fb.get("users")) } catch (e: Exception) { JSONObject() }
+                              val me = us.optJSONObject(id)
+                              val mySince = me?.optLong("since", Long.MAX_VALUE) ?: Long.MAX_VALUE
+                              for (k in us.keys()) {
+                                  if (k == id) continue
+                                  val o = us.optJSONObject(k) ?: continue
+                                  if (norm(o.optString("name")) == norm(name) && o.optLong("since", Long.MAX_VALUE) < mySince) { clash = true; break }
+                              }
+                          }
+                          main.post {
+                              prefs(c).edit().putBoolean("admin", admin).putBoolean("blocked", blocked).apply()
+                              val cur = act ?: return@post
+                              if (blocked) showBlocked(cur) else { try { blockDlg?.dismiss() } catch (e: Exception) { }; blockDlg = null }
+                              if (!blocked && clash) askName(cur, "같은 이름을 먼저 쓰는 사람이 있어요.\n다른 이름을 넣어 주세요.", true) { }
+                          }
+                      } catch (e: Exception) { }
+                  }.start()
+              }
+
+              private fun showBlocked(a: Activity) {
+                  if (blockDlg?.isShowing == true) return
+                  blockDlg = Dlg(a).setTitle("사용이 막힌 폰이에요")
+                      .setMessage("관리자가 이 폰의 사용을 막았어요.\n필요하면 관리자에게 문의하세요.")
+                      .setCancelable(false)
+                      .setPositiveButton("종료") { _, _ -> a.finishAffinity() }
+                      .create().also { it.show() }
+              }
+
+              /** 이름 입력 (서버에 같은 이름이 있으면 못 씀) */
+              fun askName(a: Activity, msg: String, force: Boolean, next: () -> Unit) {
+                  if (!force && Fb.userName(a).isNotBlank()) { next(); return }
+                  if (nameDlg?.isShowing == true) return
+                  val d = a.resources.displayMetrics.density
+                  val e = android.widget.EditText(a).apply {
+                      hint = "이름 (예: 윤나경)"; inputType = android.text.InputType.TYPE_CLASS_TEXT
+                      if (!force) setText("")
+                  }
+                  val box = android.widget.LinearLayout(a).apply { setPadding((20 * d).toInt(), (8 * d).toInt(), (20 * d).toInt(), 0); addView(e, android.widget.LinearLayout.LayoutParams(-1, -2)) }
+                  val dl = Dlg(a).setTitle("사용자 이름").setMessage(msg).setView(box).setCancelable(false)
+                      .setPositiveButton("확인", null).show()
+                  nameDlg = dl
+                  dl.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                      val n = e.text.toString().trim()
+                      if (n.isEmpty()) { Toast.makeText(a, "이름을 입력하세요", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+                      val id = devId(a)
+                      fun save() {
+                          a.getSharedPreferences("rack", Context.MODE_PRIVATE).edit().putString("user", n).apply()
+                          prefs(a).edit().putBoolean("since", false).apply()   // 새 이름 기준으로 다시 등록
+                          dl.dismiss(); nameDlg = null; next()
+                          main.post { beat() }
+                      }
+                      if (!Fb.enabled) { save(); return@setOnClickListener }
+                      Thread {
+                          val taken = try {
+                              val us = JSONObject(Fb.get("users"))
+                              us.keys().asSequence().any { k -> k != id && norm(us.optJSONObject(k)?.optString("name") ?: "") == norm(n) }
+                          } catch (ex: Exception) { false }   // 인터넷 안 되면 일단 저장 (나중에 겹치면 다시 물어봄)
+                          main.post {
+                              if (taken) Toast.makeText(a, "이미 쓰는 이름이에요. 다른 이름을 넣어 주세요", Toast.LENGTH_LONG).show()
+                              else save()
+                          }
+                      }.start()
+                  }
+              }
+
+              // ---------- 관리자 ----------
+              /** 버전 글자 20번 연속 누르면 관리자 비밀번호 창 */
+              fun tapVersion(a: Activity, onAdmin: () -> Unit) {
+                  val now = System.currentTimeMillis()
+                  taps = if (now - lastTap < 1500) taps + 1 else 1
+                  lastTap = now
+                  if (taps < 20) return
+                  taps = 0
+                  val d = a.resources.displayMetrics.density
+                  val e = android.widget.EditText(a).apply { inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
+                  val box = android.widget.LinearLayout(a).apply { setPadding((20 * d).toInt(), (8 * d).toInt(), (20 * d).toInt(), 0); addView(e, android.widget.LinearLayout.LayoutParams(-1, -2)) }
+                  Dlg(a).setTitle("🔒").setView(box)
+                      .setPositiveButton("확인") { _, _ ->
+                          val h = java.security.MessageDigest.getInstance("SHA-256").digest("a2dock-admin:${e.text.toString().trim()}".toByteArray())
+                              .joinToString("") { String.format("%02x", it) }
+                          if (h != PW_HASH) return@setPositiveButton
+                          val id = devId(a)
+                          Thread {
+                              val ok = try { Fb.patchRoot(JSONObject().put("admin", id)); true } catch (ex: Exception) { false }
+                              main.post {
+                                  if (ok) {
+                                      prefs(a).edit().putBoolean("admin", true).apply()
+                                      Toast.makeText(a, "이 폰이 관리자로 등록됐어요", Toast.LENGTH_LONG).show(); onAdmin()
+                                  } else Toast.makeText(a, "인터넷 연결을 확인하세요", Toast.LENGTH_SHORT).show()
+                              }
+                          }.start()
+                      }
+                      .setNegativeButton("취소", null).show()
+              }
+
+              private fun ago(ms: Long, now: Long): String {
+                  if (ms <= 0) return "기록 없음"
+                  val m = (now - ms) / 60000
+                  return when {
+                      m < 2 -> "🟢 온라인"
+                      m < 60 -> "${m}분 전"
+                      m < 24 * 60 -> "${m / 60}시간 전"
+                      else -> java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.KOREA).format(java.util.Date(ms))
+                  }
+              }
+
+              /** 사용자 목록 (관리자 폰만) */
+              fun showList(a: Activity) {
+                  if (!isAdmin(a)) return
+                  Toast.makeText(a, "불러오는 중…", Toast.LENGTH_SHORT).show()
+                  Thread {
+                      val us = try { JSONObject(Fb.get("users")) } catch (e: Exception) { JSONObject() }
+                      val bl = try { JSONObject(Fb.get("blocked")) } catch (e: Exception) { JSONObject() }
+                      main.post { listDialog(a, us, bl) }
+                  }.start()
+              }
+
+              private fun listDialog(a: Activity, us: JSONObject, bl: JSONObject) {
+                  val d = a.resources.displayMetrics.density
+                  fun px(v: Int) = (v * d).toInt()
+                  val me = devId(a)
+                  val now = System.currentTimeMillis()
+                  val box = android.widget.LinearLayout(a).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(px(16), px(8), px(16), px(8)) }
+                  val rows = us.keys().asSequence().mapNotNull { k -> us.optJSONObject(k)?.let { k to it } }
+                      .sortedByDescending { it.second.optLong("seen") }.toList()
+                  var dlg: AlertDialog? = null
+                  val newest = rows.maxOfOrNull { it.second.optInt("ver") } ?: 0
+                  for ((k, o) in rows) {
+                      val blocked = bl.optBoolean(k, false)
+                      val line = android.widget.LinearLayout(a).apply {
+                          orientation = android.widget.LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL
+                          setPadding(0, px(6), 0, px(6))
+                      }
+                      val t = android.widget.TextView(a).apply {
+                          val ver = o.optInt("ver")
+                          text = "👤 ${o.optString("name").ifBlank { "(이름 없음)" }}" + (if (k == me) "  (나·관리자)" else "") +
+                              "\n${ago(o.optLong("seen"), now)} · ${o.optString("model")} · v$ver" + (if (ver in 1 until newest) " ⚠ 구버전" else "") +
+                              (if (blocked) "\n⛔ 차단됨" else "")
+                          textSize = 14f; setTextColor(if (blocked) android.graphics.Color.rgb(248, 113, 113) else android.graphics.Color.WHITE)
+                      }
+                      line.addView(t, android.widget.LinearLayout.LayoutParams(0, -2, 1f))
+                      if (k != me) line.addView(android.widget.Button(a).apply {
+                          text = if (blocked) "해제" else "차단"; isAllCaps = false; textSize = 13f
+                          setOnClickListener {
+                              val go = {
+                                  Thread {
+                                      try { Fb.patchRoot(JSONObject().put("blocked/$k", if (blocked) JSONObject.NULL else true)) } catch (e: Exception) { }
+                                      main.post { dlg?.dismiss(); showList(a) }
+                                  }.start()
+                              }
+                              if (blocked) go() else Dlg(a).setTitle("차단할까요?")
+                                  .setMessage("${o.optString("name")} (${o.optString("model")})\n이 폰은 1분 안에 앱을 못 쓰게 돼요.")
+                                  .setPositiveButton("차단") { _, _ -> go() }.setNegativeButton("취소", null).show()
+                          }
+                      })
+                      box.addView(line)
+                  }
+                  if (rows.isEmpty()) box.addView(android.widget.TextView(a).apply { text = "아직 접속한 폰이 없어요"; setTextColor(android.graphics.Color.WHITE) })
+                  val online = rows.count { now - it.second.optLong("seen") < 120_000 }
+                  dlg = Dlg(a).setTitle("사용자 ${rows.size}명 · 온라인 $online")
+                      .setView(android.widget.ScrollView(a).apply { addView(box) })
+                      .setPositiveButton("닫기", null)
+                      .setNeutralButton("새로고침") { _, _ -> showList(a) }
+                      .show()
+              }
+          }
+
           object Gate {
               private val main = Handler(Looper.getMainLooper())
               private var act: Activity? = null
@@ -1811,6 +2040,7 @@ jobs:
               fun resume(a: Activity) {
                   act = a
                   if (killed(a)) { showKilled(a); checkControl(a.applicationContext); return }
+                  Users.resume(a)
                   if (cb == null) {
                       try {
                           val cm = a.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -1829,7 +2059,7 @@ jobs:
                   eval(a)
               }
 
-              fun pause(a: Activity) { if (act === a) act = null }
+              fun pause(a: Activity) { if (act === a) act = null; Users.pause(a) }
 
               fun online(c: Context): Boolean {
                   return try {
@@ -2176,13 +2406,32 @@ jobs:
                   onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
                       override fun handleOnBackPressed() = goBack()
                   })
-                  if (!handleShare(intent)) showHome()
+                  val rs = intent?.getStringExtra("restore")
+                  if (rs != null) { showHome(); restoreFromHist(rs) }
+                  else if (!handleShare(intent) && !resumeScreen()) showHome()
                   askName { }
               }
 
               override fun onNewIntent(intent: Intent) {
                   super.onNewIntent(intent)
-                  handleShare(intent)
+                  val rs = intent.getStringExtra("restore")
+                  if (rs != null) { intent.removeExtra("restore"); showHome(); restoreFromHist(rs) } else handleShare(intent)
+              }
+
+              /** 기록(출고·삭제)에서 되살리기 */
+              private fun restoreFromHist(js: String) {
+                  val h = try { JSONObject(js) } catch (e: Exception) { return }
+                  val lot = h.optString("lot"); if (lot.isBlank()) return
+                  val k = h.optString("k")
+                  stock().firstOrNull { it.lot == lot }?.let { toast("이미 재고에 있어요 · ${it.loc}"); return }
+                  val loc = h.optString("loc").ifBlank { "평치" }
+                  ask("되살리기", "$lot\n${h.optString("name")}\n\n${h.optString("t")} $k 기록을 취소하고\n📍 $loc 에 다시 넣을까요?", "되살리기") {
+                      val it = RItem(System.currentTimeMillis() * 10, h.optString("mk").ifBlank { mkOf(lot) }, lot, h.optString("name"),
+                          h.optString("qty"), h.optString("size"), h.optString("bl"), h.optString("in"), loc, "", 0)
+                      items.add(it)
+                      log("되살리기", it, "$k 취소 (${h.optString("t")})")
+                      save(); toast("$lot 되살렸어요 · $loc"); showHome()
+                  }
               }
 
               override fun onResume() {
@@ -2197,6 +2446,7 @@ jobs:
                   scanning = false
                   stopListen()
                   save()
+                  getSharedPreferences("nav", MODE_PRIVATE).edit().putString("act", "rack").putString("scr", screen).putLong("t", System.currentTimeMillis()).apply()
                   super.onPause()
               }
 
@@ -2221,15 +2471,113 @@ jobs:
                   } catch (e: Exception) { }
                   if (uris.isEmpty()) return false
                   i.action = null
-                  Dlg(this).setTitle("이 이미지를 어디에 쓸까요?")
-                      .setItems(arrayOf("출고 목록 (피킹)", "재고 목록 불러오기 (B/L·입고일)")) { _, w ->
-                          readImages(uris, if (w == 0) "out" else "ref")
-                      }
-                      .setOnCancelListener { if (screen == "home") showHome() }
-                      .show()
-                  if (screen != "home") return true
                   showHome()
+                  processShared(uris)
                   return true
+              }
+
+              /**
+               * 카톡 등에서 공유한 사진 여러 장 → 사진마다 내용 보고 자동 구분
+               *  - 표(여러 줄 LOT) 캡처 → 출고 목록
+               *  - QR·바코드·LOT 글자가 있는 사진 → 라벨 사진 (재고 LOT 1차 확인)
+               *  - 그 외 → 화물 사진 (건너뜀)
+               */
+              private fun processShared(uris: List<Uri>) {
+                  val dlg = Dlg(this).setTitle("사진 읽는 중").setMessage("0 / ${uris.size}").setCancelable(false).show()
+                  val tableRows = ArrayList<RRef>(); val tableText = StringBuilder()
+                  val labels = ArrayList<Parsed>()
+                  var nTable = 0; var nLabel = 0; var nCargo = 0; var nGates = 0
+                  fun done() {
+                      dlg.dismiss()
+                      val v = verifyLabels(labels)
+                      if (nTable > 0) applyOut(tableRows, tableText.toString()) else showHome()
+                      val msg = StringBuilder("사진 ${uris.size}장")
+                      if (nLabel > 0) msg.append("\n\n📷 라벨 ${nLabel}장 · LOT ${v[0] + v[1] + v[2]}개\n   ✅ 재고와 같음 ${v[0]}\n   ⚠ LOT 다름 ${v[1]}\n   ❓ 재고에 없음 ${v[2]}")
+                      if (nGates > 0) msg.append("\n\n⚠ Gates QR 안 읽힘 ${nGates}장 (QR이 보이게 다시 찍어 주세요)")
+                      if (nTable > 0) msg.append("\n\n🚚 출고 캡처 ${nTable}장 → 출고 목록에 넣음")
+                      if (nCargo > 0) msg.append("\n\n📦 화물·기타 사진 ${nCargo}장 (건너뜀)")
+                      val d = Dlg(this).setTitle("사진 정리").setMessage(msg.toString())
+                      if (v[1] + v[2] > 0) d.setPositiveButton("확인하기") { _, _ -> showReview() }.setNegativeButton("나중에", null)
+                      else d.setPositiveButton("확인", null)
+                      d.show()
+                  }
+                  fun next(i: Int) {
+                      if (i >= uris.size) { done(); return }
+                      dlg.setMessage("${i + 1} / ${uris.size}")
+                      val img = try { InputImage.fromFilePath(this, uris[i]) } catch (e: Exception) { null }
+                      if (img == null) { nCargo++; next(i + 1); return }
+                      barRec.process(img).addOnCompleteListener { bt ->
+                          val bc = ArrayList<Parsed>()
+                          if (bt.isSuccessful) for (b in bt.result) {
+                              val raw = b.rawValue ?: continue
+                              (Labels.fromBarcode(raw) ?: barcodeByRefs(raw))?.let { p -> if (bc.none { it.lot == p.lot }) bc.add(p) }
+                          }
+                          textRec.process(img).addOnCompleteListener { tt ->
+                              val t = if (tt.isSuccessful) tt.result else null
+                              val rows = try { t?.let { Labels.rows(it) } ?: emptyList() } catch (e: Exception) { emptyList() }
+                              when {
+                                  bc.isEmpty() && rows.size >= 2 -> { nTable++; tableRows.addAll(rows); tableText.append(t?.text ?: "").append('\n') }
+                                  bc.isNotEmpty() -> { nLabel++; labels.addAll(bc) }
+                                  else -> {
+                                      val p = t?.let { Labels.fromText(it.text) }
+                                      when {
+                                          p == null -> nCargo++
+                                          p.mk == Labels.GATES_QR -> nGates++
+                                          else -> { nLabel++; labels.add(p) }
+                                      }
+                                  }
+                              }
+                              next(i + 1)
+                          }
+                      }
+                  }
+                  next(0)
+              }
+
+              /** 라벨 사진 LOT ↔ 재고 (1차 확인). 반환: [같음, 다름, 재고에 없음] */
+              private fun verifyLabels(list: List<Parsed>): IntArray {
+                  val r = IntArray(3)
+                  if (list.isEmpty()) return r
+                  val day = today()
+                  val lots = list.map { normLot(it.lot) to it }.distinctBy { it.first }
+                  val left = ArrayList<Pair<String, Parsed>>()
+                  for ((lot, p) in lots) {
+                      val hit = stock().filter { normLot(it.lot) == lot }
+                      if (hit.isEmpty()) { left.add(lot to p); continue }
+                      for (x in hit) {
+                          x.pv = day; if (x.pl == lot) x.pl = ""
+                          // 빈 칸만 임시로 채움 (나중에 엑셀이 최종으로 덮어씀)
+                          if (x.name.isBlank() && p.name.isNotBlank()) x.name = p.name
+                          if (x.qty.isBlank() && p.qty.isNotBlank()) x.qty = p.qty
+                      }
+                      photoOnly.remove(lot); r[0]++
+                  }
+                  for ((lot, p) in left) {
+                      // 아직 사진으로 확인 안 된 재고 중 1~2글자만 다른 것 → 잘못 읽어 적치했을 수 있음
+                      val sim = stock().filter { it.pv.isEmpty() && it.lot.length == lot.length && it.lot.indices.count { i -> it.lot[i] != lot[i] } <= 2 }
+                          .minByOrNull { lotDiff(it.lot, lot) }
+                      if (sim != null) { sim.pl = lot; r[1]++ } else { photoOnly[lot] = p.name; r[2]++ }
+                  }
+                  save()
+                  return r
+              }
+
+              // ======================= 끊긴 곳에서 이어하기 =======================
+              private var rScr = ""
+              private var rScrT = 0L
+              /** 앱이 꺼졌다 다시 켜져도 1시간 안이면 하던 화면(적치·출고 체크·이동·라벨 찍기)으로 */
+              private fun resumeScreen(): Boolean {
+                  if (System.currentTimeMillis() - rScrT > 60 * 60 * 1000L) return false
+                  val ok = when (rScr) {
+                      "place" -> if (queue().isNotEmpty()) { showPlace(); true } else false
+                      "out" -> if (outRows.isNotEmpty()) { showOut(); true } else false
+                      "move" -> if (moveSel.isNotEmpty() || movedDone.isNotEmpty()) { showMove(); true } else false
+                      "scan" -> if (scanMode == "move" || curBatch.isNotEmpty() || contBl.isNotEmpty()) { startScan(scanMode); true } else false
+                      "review" -> { showReview(); true }
+                      else -> false
+                  }
+                  if (ok) toast("하던 화면으로 이어서 열었어요")
+                  return ok
               }
 
               private fun goBack() {
@@ -2595,7 +2943,7 @@ jobs:
                   }
 
                   // 대조 확인 남은 것
-                  val rvn = review().let { it.bl.size + it.sim.size }
+                  val rvn = review().need + photoOnly.size
                   if (rvn > 0) content.addView(btn("🔍 대조 확인 ${rvn}개 남음 — 눌러서 확인", Color.rgb(161, 98, 7)) { showReview() }.apply { minHeight = dp(50) })
 
                   // 입고
@@ -3756,7 +4104,7 @@ jobs:
                   goneInfo.clear()
                   val rv = review()
                   val linked = stock().count { refs.containsKey(it.lot) }
-                  val need = rv.bl.size + rv.sim.size
+                  val need = rv.need
                   val msg = "재고 남은 ${n}줄 읽음" + (if (gone.isNotEmpty()) " · 출고 끝난 ${gone.size}줄 뺌" else "") +
                       "\n\n✅ 같은 LOT ${linked}개 묶었어요" + (if (filled > 0) " (품명·수량·B/L·입고일 ${filled}개 채움)" else "") +
                       (if (rv.bl.isNotEmpty()) "\n⚠ B/L 다름 ${rv.bl.size}개" else "") +
@@ -3776,9 +4124,10 @@ jobs:
                       val r = refs[s.lot] ?: goneInfo[s.lot]?.takeIf { s.bl.isBlank() } ?: continue
                       var ch = false
                       if (s.bl.isBlank() && r.bl.isNotBlank()) { s.bl = r.bl; ch = true }
-                      if (s.name.isBlank() || s.name.startsWith("P4") || (s.name != r.name && s.name.startsWith(r.name))) if (r.name.isNotBlank()) { s.name = r.name; ch = true }
+                      // 엑셀이 최종 기준: 품명·수량·입고일은 엑셀 값으로 (라벨 사진에서 임시로 채운 값도 덮어씀)
+                      if (r.name.isNotBlank() && s.name != r.name) { s.name = r.name; ch = true }
                       if (r.inDate.isNotBlank() && s.inDate != r.inDate) { s.inDate = r.inDate; ch = true }
-                      if (s.qty.isBlank() && r.qty.isNotBlank()) { s.qty = r.qty; ch = true }
+                      if (r.qty.isNotBlank() && s.qty != r.qty) { s.qty = r.qty; ch = true }
                       if (ch) n++
                   }
                   return n
@@ -3786,7 +4135,11 @@ jobs:
 
               // ======================= 대조 확인 (엑셀 ↔ 랙, 나중에라도 확인) =======================
               class Sim(val it: RItem, val cands: List<RRef>)
-              class Review(val bl: List<Pair<RItem, RRef>>, val sim: List<Sim>, val rackOnly: List<RItem>, val listOnly: List<RRef>)
+              class Review(val bl: List<Pair<RItem, RRef>>, val sim: List<Sim>, val rackOnly: List<RItem>, val listOnly: List<RRef>, val photo: List<RItem> = emptyList()) {
+                  val need get() = bl.size + sim.size + photo.size
+              }
+              /** 라벨 사진에만 있고 재고에 없는 LOT (이 폰에만 보관) */
+              private val photoOnly = LinkedHashMap<String, String>()   // LOT → 품명
 
               private fun blSame(a: String, b: String): Boolean {
                   val x = a.uppercase().filter { it.isLetterOrDigit() }; val y = b.uppercase().filter { it.isLetterOrDigit() }
@@ -3803,7 +4156,8 @@ jobs:
               }
 
               private fun review(): Review {
-                  if (refs.isEmpty()) return Review(emptyList(), emptyList(), emptyList(), emptyList())
+                  val photo = stock().filter { it.pl.isNotEmpty() }.sortedBy { locSortKey(it.loc) }
+                  if (refs.isEmpty()) return Review(emptyList(), emptyList(), emptyList(), emptyList(), photo)
                   val st = stock()
                   val stockLots = st.map { it.lot }.toHashSet()
                   val bl = st.mapNotNull { s ->
@@ -3819,16 +4173,50 @@ jobs:
                           .take(3)
                       if (c.isNotEmpty()) sim.add(Sim(s, c)) else rackOnly.add(s)
                   }
-                  return Review(bl, sim, rackOnly, listOnly)
+                  return Review(bl, sim, rackOnly, listOnly, photo)
               }
 
               private fun showReview() {
                   screen = "review"
                   val rv = review()
                   val content = vbox()
-                  if (refs.isEmpty()) content.addView(label("사무실 엑셀을 먼저 불러오세요 (재고 대조 → 엑셀 불러오기)", 15f, SUB))
-                  if (refs.isNotEmpty() && rv.bl.isEmpty() && rv.sim.isEmpty())
+                  if (refs.isEmpty()) content.addView(label("사무실 엑셀(2차)을 넣으면 B/L·비슷한 번호도 같이 확인해요 (재고 대조 → 엑셀 불러오기)", 13f, SUB))
+                  if (rv.need == 0 && photoOnly.isEmpty())
                       content.addView(label("확인할 게 없어요 👍", 17f, GREEN, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, dp(8)) })
+
+                  // 📷 라벨 사진(1차)과 LOT가 다른 재고
+                  if (rv.photo.isNotEmpty()) content.addView(secTitle("📷 사진과 LOT 다름 ${rv.photo.size}", Color.rgb(45, 212, 191)))
+                  for (x in rv.photo) {
+                      val c = card()
+                      c.addView(label("랙  ${x.loc}", 13f, SUB))
+                      c.addView(label("기록  ${x.lot}", 17f, Color.WHITE, true))
+                      c.addView(label("사진  ${x.pl}", 17f, Color.rgb(45, 212, 191), true))
+                      c.addView(label("${x.name} · B/L ${x.bl.ifBlank { "없음" }}", 12f, SUB))
+                      c.addView(row(
+                          btn("사진대로 고치기", Color.rgb(30, 110, 70)) {
+                              val old = x.lot
+                              x.lot = x.pl; x.mk = mkOf(x.lot); x.pl = ""; x.pv = today(); x.nm = ""
+                              refs[x.lot]?.let { r ->
+                                  if (r.name.isNotBlank()) x.name = r.name
+                                  if (r.qty.isNotBlank()) x.qty = r.qty
+                                  if (x.bl.isBlank() && r.bl.isNotBlank()) x.bl = r.bl
+                                  if (r.inDate.isNotBlank()) x.inDate = r.inDate
+                              }
+                              photoOnly.remove(x.lot)
+                              log("LOT 고치기", x, "라벨 사진: $old → ${x.lot}"); save(); showReview()
+                          },
+                          btn("기록이 맞아요", GREY) { x.pl = ""; save(); showReview() }
+                      ))
+                      content.addView(c)
+                  }
+                  // 📷 사진에만 있음
+                  if (photoOnly.isNotEmpty()) {
+                      content.addView(secTitle("📷 사진에만 있음 ${photoOnly.size} (적치 기록 없음)", Color.rgb(45, 212, 191)))
+                      content.addView(label("적치를 안 했거나 LOT를 잘못 읽은 것 — 확인했으면 눌러서 지우세요", 12f, SUB))
+                      for ((l, nm) in photoOnly.entries.toList()) content.addView(label("· $l  $nm   ✕", 14f, Color.WHITE).apply {
+                          setPadding(0, dp(6), 0, dp(6)); setOnClickListener { photoOnly.remove(l); saveLocal(); showReview() }
+                      })
+                  }
 
                   if (rv.bl.isNotEmpty()) content.addView(secTitle("⚠ B/L 다름 ${rv.bl.size}", Color.rgb(243, 201, 138)))
                   for ((s, r) in rv.bl) {
@@ -3889,7 +4277,7 @@ jobs:
                           layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
                           val t = vbox()
                           t.addView(label("${s.loc}  ${s.lot}", 15f, Color.WHITE, true))
-                          t.addView(label("${s.name} · B/L ${s.bl.ifBlank { "없음" }}", 11f, SUB))
+                          t.addView(label("${s.name} · B/L ${s.bl.ifBlank { "없음" }}" + if (s.pv.isNotEmpty()) " · 📷 사진 확인됨 (엑셀에 없음)" else "", 11f, if (s.pv.isNotEmpty()) Color.rgb(45, 212, 191) else SUB))
                           addView(t, LinearLayout.LayoutParams(0, -2, 1f))
                           addView(btn("고치기", BLUE) { fixLot(s) }.apply { minHeight = dp(40); textSize = 13f })
                           addView(btn("+재고", GREY) { addPlus(s) }.apply { minHeight = dp(40); textSize = 13f })
@@ -3899,7 +4287,7 @@ jobs:
                       content.addView(label("엑셀에만 있음 ${rv.listOnly.size}개 — 아직 안 찍었거나 덜 들어온 것", 13f, Color.rgb(243, 201, 138), true).apply { setPadding(0, dp(10), 0, 0) })
                       for (r in rv.listOnly.take(300)) content.addView(label("· ${r.lot}  ${r.name}  ${r.bl}", 12f, SUB))
                   }
-                  page(topBar("대조 확인", "${rv.bl.size + rv.sim.size}", Color.rgb(234, 179, 8)), content, null)
+                  page(topBar("대조 확인", "${rv.need + photoOnly.size}", Color.rgb(234, 179, 8)), content, null)
               }
 
               /** 랙에만 있는 것: LOT 직접 고치기 (엑셀 LOT와 같으면 바로 묶임) */
@@ -4152,6 +4540,7 @@ jobs:
                       histN++
                       put("n", histN); put("t", stamp()); put("k", kind); put("who", userName()); put("lot", it.lot); put("name", it.name)
                       put("loc", it.loc); put("bl", it.bl); put("in", it.inDate); put("memo", memo)
+                      put("qty", it.qty); put("size", it.size); put("mk", it.mk)
                   })
                   while (hist.size > 5000) hist.removeAt(0)
               }
@@ -4172,6 +4561,14 @@ jobs:
                       o.put("sItems", JSONObject().apply { for ((k, v) in syncedItems) put(k.toString(), v) })
                       o.put("sRefs", JSONObject().apply { for ((k, v) in syncedRefs) put(k, v) })
                       o.put("sHist", syncedHistN)
+                      o.put("photoOnly", JSONObject().apply { for ((k, v) in photoOnly) put(k, v) })
+                      // 끊긴 곳에서 이어하기
+                      o.put("rscr", screen); o.put("rscrT", System.currentTimeMillis()); o.put("smode", scanMode); o.put("curId", curId)
+                      o.put("outRows", JSONArray().apply { outRows.forEach { r -> put(JSONObject().put("lot", r.lot).put("ids", JSONArray(r.ids))) } })
+                      o.put("outPicked", JSONArray(outPicked.toList()))
+                      o.put("moveSel", JSONArray(moveSel.toList()))
+                      o.put("movedDone", JSONArray().apply { movedDone.forEach { (id, l) -> put(JSONObject().put("id", id).put("loc", l)) } })
+                      o.put("moveCur", moveCur); o.put("lastMoveLoc", lastMoveLoc)
                       val f = File(filesDir, "rack.json")
                       val tmp = File(filesDir, "rack.json.tmp")
                       tmp.writeText(o.toString())
@@ -4198,6 +4595,13 @@ jobs:
                           }
                           o.optJSONObject("sRefs")?.let { j -> for (k in j.keys()) syncedRefs[k] = j.optString(k) }
                           syncedHistN = o.optLong("sHist")
+                          o.optJSONObject("photoOnly")?.let { j -> for (k in j.keys()) photoOnly[k] = j.optString(k) }
+                          rScr = o.optString("rscr"); rScrT = o.optLong("rscrT"); scanMode = o.optString("smode", "in"); curId = o.optLong("curId")
+                          o.optJSONArray("outRows")?.let { a -> for (k in 0 until a.length()) { val j = a.getJSONObject(k); val ids = j.optJSONArray("ids"); outRows.add(OutRow(j.optString("lot"), if (ids == null) emptyList() else (0 until ids.length()).map { ids.getLong(it) })) } }
+                          o.optJSONArray("outPicked")?.let { a -> for (k in 0 until a.length()) outPicked.add(a.getLong(k)) }
+                          o.optJSONArray("moveSel")?.let { a -> for (k in 0 until a.length()) moveSel.add(a.getLong(k)) }
+                          o.optJSONArray("movedDone")?.let { a -> for (k in 0 until a.length()) { val j = a.getJSONObject(k); movedDone.add(j.optLong("id") to j.optString("loc")) } }
+                          moveCur = o.optLong("moveCur"); lastMoveLoc = o.optString("lastMoveLoc")
                       }
                   } catch (e: Exception) { }
                   val ll = getSharedPreferences("rack", MODE_PRIVATE).getString("lastLoc", "") ?: ""
@@ -4232,16 +4636,7 @@ jobs:
               }
 
               private fun askName(next: () -> Unit) {
-                  if (userName().isNotBlank()) { next(); return }
-                  val e = field("이름 (예: 윤나경)", "", false)
-                  val box = vbox().apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e) }
-                  val d = Dlg(this).setTitle("사용자 이름")
-                      .setMessage("입고·출고·이동 기록에 누가 했는지 남아요. 처음 한 번만 입력하세요.")
-                      .setView(box).setCancelable(false).setPositiveButton("확인", null).show()
-                  d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                      val n = e.text.toString().trim()
-                      if (n.isEmpty()) toast("이름을 입력하세요") else { rprefs.edit().putString("user", n).apply(); d.dismiss(); next() }
-                  }
+                  Users.askName(this, "입고·출고·이동 기록에 누가 했는지 남아요. 처음 한 번만 입력하세요.\n(다른 사람과 같은 이름은 못 써요)", false, next)
               }
 
               private fun scheduleFlush() {
@@ -4446,25 +4841,31 @@ jobs:
               /** 대조 확인: 엑셀과 B/L이 달라도 내 B/L 유지하기로 한 엑셀 B/L 값 */
               var ok: String = "",
               /** 대조 확인: "아니에요"로 넘긴 비슷한 엑셀 LOT들 (쉼표) */
-              var nm: String = ""
+              var nm: String = "",
+              /** 라벨 사진으로 LOT 확인된 날짜 */
+              var pv: String = "",
+              /** 라벨 사진에서 읽힌 비슷한 다른 LOT (확인 필요) */
+              var pl: String = ""
           ) {
               fun key() = if (size.isNotBlank()) "$lot|$size" else lot
               /** 같은 객체를 유지한 채 값만 바꾸기 (화면에서 잡고 있는 참조가 안 끊기게) */
               fun copyFrom(o: RItem) {
                   mk = o.mk; lot = o.lot; name = o.name; qty = o.qty; size = o.size
-                  bl = o.bl; inDate = o.inDate; loc = o.loc; batch = o.batch; seq = o.seq; ok = o.ok; nm = o.nm
+                  bl = o.bl; inDate = o.inDate; loc = o.loc; batch = o.batch; seq = o.seq; ok = o.ok; nm = o.nm; pv = o.pv; pl = o.pl
               }
               fun toJson(): JSONObject = JSONObject().apply {
                   put("id", id); put("mk", mk); put("lot", lot); put("name", name); put("qty", qty); put("size", size)
                   put("bl", bl); put("in", inDate); put("loc", loc); put("batch", batch); put("seq", seq)
                   if (ok.isNotEmpty()) put("ok", ok)
                   if (nm.isNotEmpty()) put("nm", nm)
+                  if (pv.isNotEmpty()) put("pv", pv)
+                  if (pl.isNotEmpty()) put("pl", pl)
               }
               companion object {
                   fun of(o: JSONObject) = RItem(
                       o.optLong("id"), o.optString("mk"), o.optString("lot"), o.optString("name"), o.optString("qty"),
                       o.optString("size"), o.optString("bl"), o.optString("in"), o.optString("loc"), o.optString("batch"), o.optInt("seq"),
-                      o.optString("ok"), o.optString("nm")
+                      o.optString("ok"), o.optString("nm"), o.optString("pv"), o.optString("pl")
                   )
               }
           }

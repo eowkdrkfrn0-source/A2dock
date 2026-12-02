@@ -187,7 +187,18 @@ class TallyActivity : ComponentActivity() {
                 if (screen == "setup") finish() else showSetup()
             }
         })
+        val shared = intent?.action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW)
         showSetup(); handleIncoming(intent)
+        // 끊긴 곳에서 이어하기 (1시간 안에 스캔·결과 화면에서 꺼졌으면)
+        if (!shared && savedInstanceState == null) {
+            val nv = getSharedPreferences("nav", MODE_PRIVATE)
+            if (nv.getString("act", "") == "tally" && System.currentTimeMillis() - nv.getLong("t", 0L) < 60 * 60 * 1000L && bookings.isNotEmpty()) {
+                when (nv.getString("scr", "")) {
+                    "scan" -> { showScan(); toast("하던 화면으로 이어서 열었어요") }
+                    "result" -> { showResult(); toast("하던 화면으로 이어서 열었어요") }
+                }
+            }
+        }
     }
 
     // ======================= 시작 화면 (JJ) =======================
@@ -208,6 +219,8 @@ class TallyActivity : ComponentActivity() {
 
     override fun onPause() {
         Gate.pause(this)
+        getSharedPreferences("nav", MODE_PRIVATE).edit().putString("act", "tally")
+            .putString("scr", if (testMode) "setup" else screen).putLong("t", System.currentTimeMillis()).apply()
         shareGen++
         if (stateJson() != shareBase) requestSync(0)   // 나가기 전에 올리기
         super.onPause()
