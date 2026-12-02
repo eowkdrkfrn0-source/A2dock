@@ -4507,7 +4507,7 @@ jobs:
               fun fromBarcode(raw: String): Parsed? {
                   if (raw.contains('\u001D') || raw.startsWith("[)>")) {
                       var lot = ""; var part = ""; var qty = ""; var unit = ""
-                      for (t0 in raw.split('\u001D', '\u001E', '\u0004', '\n', '\r')) {
+                      for (t0 in raw.split('\u001D', '\u001E', '\u0004', '\n', '\r', '\u241D', '\u241E', '\u2404')) {
                           val t = t0.trim()
                           when {
                               t.isEmpty() || t.startsWith("[)>") -> {}
