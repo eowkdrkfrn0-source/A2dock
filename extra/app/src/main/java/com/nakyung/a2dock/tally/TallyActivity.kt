@@ -116,6 +116,14 @@ class TallyActivity : ComponentActivity() {
     private var zoomIdx = 0
     private val zooms = floatArrayOf(1f, 2f, 3f)
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    /** 라벨 바코드 (Code128: Z0500 20261123 S040015 0925 = 앞자리+LOT+N/W) */
+    private val barcoder by lazy {
+        com.google.mlkit.vision.barcode.BarcodeScanning.getClient(
+            com.google.mlkit.vision.barcode.BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_CODE_128,
+                    com.google.mlkit.vision.barcode.common.Barcode.FORMAT_CODE_39)
+                .build())
+    }
     private val exec = Executors.newSingleThreadExecutor()
     private val seen = HashMap<String, MutableList<Long>>()
     private val lastNotice = HashMap<String, Long>()
@@ -151,7 +159,7 @@ class TallyActivity : ComponentActivity() {
     private lateinit var btnZoom: Button
 
     private val CONFIRM = 3
-    private val WINDOW_MS = 2500L
+    private val WINDOW_MS = 3500L
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (!uris.isNullOrEmpty()) importSources(uris.map { u -> Pair(nameOf(u)) { contentResolver.openInputStream(u)!! } })
@@ -1155,7 +1163,7 @@ class TallyActivity : ComponentActivity() {
             provider = p
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val rs = ResolutionSelector.Builder()
-                .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                .setResolutionStrategy(ResolutionStrategy(Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                 .build()
             val an = ImageAnalysis.Builder()
                 .setResolutionSelector(rs)
@@ -1217,9 +1225,15 @@ class TallyActivity : ComponentActivity() {
         val media = proxy.image
         if (media == null || !scanning) { proxy.close(); return }
         val img = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-        recognizer.process(img)
-            .addOnSuccessListener { onText(it) }
-            .addOnCompleteListener { proxy.close() }
+        // 바코드 먼저(정확), 그다음 글자
+        barcoder.process(img)
+            .addOnSuccessListener { onBarcodes(it) }
+            .addOnCompleteListener {
+                if (!scanning) { proxy.close(); return@addOnCompleteListener }
+                recognizer.process(img)
+                    .addOnSuccessListener { onText(it) }
+                    .addOnCompleteListener { proxy.close() }
+            }
     }
 
     // ---------- 번호 찾기 ----------
@@ -1319,6 +1333,59 @@ class TallyActivity : ComponentActivity() {
             .filter { it in 100.0..3000.0 }.distinct().toList()
     private fun fmt1(d: Double) = String.format(java.util.Locale.US, "%.1f", d)
 
+    // ---------- 바코드 ----------
+    private val bcSeen = HashMap<String, MutableList<Long>>()
+    private var bcLastKey = ""
+    private var bcLastAt = 0L
+    private val bcRe = Regex("""(20\d{6})([A-Z])(\d{6})(\d{4})?""")
+
+    private fun onBarcodes(list: List<com.google.mlkit.vision.barcode.common.Barcode>) {
+        if (!scanning || list.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        data class Hit(val key: String, val r: Pair<Booking, Item>?, val core: String, val w: Int?)
+        val hits = ArrayList<Hit>()
+        for (bc in list) {
+            val t = (bc.rawValue ?: continue).uppercase().filter { it.isLetterOrDigit() }
+            val m = bcRe.find(t) ?: continue
+            val core = m.groupValues[1] + m.groupValues[2] + m.groupValues[3]
+            val pre = t.substring(0, m.range.first)
+            val w = m.groupValues[4].toIntOrNull()
+            val r = if (byCore.containsKey(core)) resolve(core, pre) else null
+            val key = if (r != null) "${r.first.coa}:${r.second.bd}" else if (byCore.containsKey(core)) "ba$core" else "bx$core"
+            if (hits.none { it.key == key }) hits.add(Hit(key, r, core, w))
+        }
+        if (hits.isEmpty()) return
+        val fresh = hits.filter { it.r != null && !history.contains(it.key) }
+        if (fresh.size >= 2) {
+            fresh.forEach { bcSeen.remove(it.key); seen.remove(it.key) }
+            notice("multi", "⚠ 라벨 ${fresh.size}개가 같이 보여요 — 하나만 크게 비춰주세요", GOLD, error = false)
+            return
+        }
+        for (h in hits) {
+            val l = bcSeen.getOrPut(h.key) { mutableListOf() }
+            l.add(now); l.removeAll { now - it > WINDOW_MS }
+            val r = h.r
+            if (r == null) {
+                if (h.key.startsWith("bx") && l.size >= 3) notice(h.key, "⚠ 패킹리스트에 없는 LOT …${h.core}", RED, error = true)
+                continue
+            }
+            bcLastKey = h.key; bcLastAt = now
+            // 바코드 중량(N/W)이 패킹리스트와 다르고 비슷한 번호의 중량과 맞으면 → 앞자리 오인식
+            if (h.w != null && r.second.kg > 0 && kotlin.math.abs(h.w - r.second.kg) > 1 && !history.contains(h.key)) {
+                val other = r.first.items.firstOrNull { o -> o.bd != r.second.bd && similarCore(o.core, r.second.core) && kotlin.math.abs(h.w - o.kg) <= 1 }
+                if (other != null) {
+                    bcSeen.remove(h.key)
+                    notice("w${h.key}", "⚠ 중량 다름 — 바코드 ${h.w}kg는 #${other.bd} 중량 · #${r.second.bd}(${r.second.kg}kg)", GOLD, error = false)
+                    continue
+                }
+            }
+            if (l.size >= 2) {
+                handleConfirmed(r.first, r.second)
+                if (!scanning) return
+            }
+        }
+    }
+
     private var multiUntil = 0L
     private var lastMultiBeep = 0L
     private val MULTI_HOLD_MS = 700L
@@ -1372,6 +1439,8 @@ class TallyActivity : ComponentActivity() {
             val need = if (r != null) CONFIRM else 4
             if (list.size < need) continue
             if (r != null && !history.contains(key) && looksMisread(key, r.second.core, list.size, now)) continue
+            // 바코드가 방금 다른 번호를 읽고 있으면 글자 인식 결과는 무시 (바코드가 더 정확)
+            if (r != null && !history.contains(key) && bcLastKey != key && now - bcLastAt < 1500) continue
             when {
                 r != null -> handleConfirmed(r.first, r.second)
                 unknown -> notice(key, "⚠ 패킹리스트에 없는 LOT …${core.drop(1)}", RED, error = true)
