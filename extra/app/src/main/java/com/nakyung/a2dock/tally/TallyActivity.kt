@@ -1382,7 +1382,7 @@ class TallyActivity : ComponentActivity() {
                 if (h.key.startsWith("bx") && l.size >= 3) notice(h.key, "⚠ 패킹리스트에 없는 LOT …${h.core}", RED, error = true)
                 continue
             }
-            bcLastKey = h.key; bcLastAt = now
+            bcLastKey = h.key; bcLastAt = now; bcLastW = h.w
             // 바코드 중량(N/W)이 패킹리스트와 다르고 비슷한 번호의 중량과 맞으면 → 앞자리 오인식
             if (h.w != null && r.second.kg > 0 && kotlin.math.abs(h.w - r.second.kg) > 1 && !history.contains(h.key)) {
                 val other = r.first.items.firstOrNull { o -> o.bd != r.second.bd && similarCore(o.core, r.second.core) && kotlin.math.abs(h.w - o.kg) <= 1 }
@@ -1393,10 +1393,32 @@ class TallyActivity : ComponentActivity() {
                 }
             }
             if (l.size >= 2) {
+                // LOT + 중량이 둘 다 맞아야 등록 (바코드 안 중량 또는 라벨 중량 글자)
+                val ws = if (now - lastWsAt < 1500) lastWs else emptyList()
+                if (!history.contains(h.key) && !weightOk(r.second, h.w, ws)) { weightWait(h.key, r.second, h.w, ws); continue }
                 handleConfirmed(r.first, r.second)
                 if (!scanning) return
             }
         }
+    }
+
+    // ---------- 중량 확인 (LOT + 중량 둘 다 맞아야 등록) ----------
+    private var bcLastW: Int? = null
+    private var lastWs: List<Double> = emptyList()
+    private var lastWsAt = 0L
+
+    /** 라벨에서 이 번호의 중량이 확인됐는지: 바코드 N/W, 또는 라벨 N/W·G/W 글자 */
+    private fun weightOk(it: Item, bcW: Int?, ws: List<Double>): Boolean {
+        if (it.kg <= 0 && it.gw <= 0.0) return true   // 패킹리스트에 중량이 없으면 LOT만
+        if (bcW != null && it.kg > 0 && kotlin.math.abs(bcW - it.kg) <= 1) return true
+        return ws.any { w -> (it.gw > 0 && kotlin.math.abs(w - it.gw) < 0.05) || (it.kg > 0 && kotlin.math.abs(w - it.kg) < 0.6) }
+    }
+
+    private fun weightWait(key: String, it: Item, bcW: Int?, ws: List<Double>) {
+        val read = ws.isNotEmpty() || bcW != null
+        val lbl = (listOfNotNull(bcW?.toString()) + ws.map { fmt1(it) }).distinct().joinToString("/")
+        if (!read) notice("nw$key", "중량 확인 중 — 중량(N/W·G/W)도 보이게 비춰주세요 (#${it.bd})", GOLD, error = false, silent = true)
+        else notice("nw$key", "⚠ 중량이 달라서 안 넣었어요 — 라벨 ${lbl}kg · #${it.bd}는 N/W ${it.kg} / G/W ${fmt1(it.gw)}kg", GOLD, error = false)
     }
 
     private var multiUntil = 0L
@@ -1412,6 +1434,8 @@ class TallyActivity : ComponentActivity() {
         }
         findCores(vt.text, hits)
         val now = SystemClock.elapsedRealtime()
+        val wsFrame = labelWeights(vt.text)
+        if (wsFrame.isNotEmpty()) { lastWs = wsFrame; lastWsAt = now }
         // 아직 안 찍은 라벨이 한 화면에 2개 이상 보이면 아무것도 안 넣음 (옆 화물 번호가 같이 들어가는 사고 방지)
         val fresh = hits.mapNotNull { (core, pre) -> if (core.startsWith("?")) null else resolve(core, pre) }
             .map { "${it.first.coa}:${it.second.bd}" }.distinct()
@@ -1454,6 +1478,11 @@ class TallyActivity : ComponentActivity() {
             if (r != null && !history.contains(key) && looksMisread(key, r.second.core, list.size, now)) continue
             // 바코드가 방금 다른 번호를 읽고 있으면 글자 인식 결과는 무시 (바코드가 더 정확)
             if (r != null && !history.contains(key) && bcLastKey != key && now - bcLastAt < 1500) continue
+            // LOT + 중량이 둘 다 맞아야 등록
+            if (r != null && !history.contains(key)) {
+                val bw = if (bcLastKey == key && now - bcLastAt < 1500) bcLastW else null
+                if (!weightOk(r.second, bw, wsFrame)) { weightWait(key, r.second, bw, wsFrame); continue }
+            }
             when {
                 r != null -> handleConfirmed(r.first, r.second)
                 unknown -> notice(key, "⚠ 패킹리스트에 없는 LOT …${core.drop(1)}", RED, error = true)
