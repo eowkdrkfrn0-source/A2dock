@@ -2812,7 +2812,9 @@ jobs:
                           textRec.process(img)
                               .addOnSuccessListener { t ->
                                   lastText = (if (lastBar.isNotEmpty()) "$lastBar\n" else "") + t.text
-                                  Labels.fromText(t.text)?.let { onParsed(it, false) }
+                                  Labels.fromText(t.text)?.let {
+                                      if (it.mk == Labels.GATES_QR) gatesHint(it.lot) else onParsed(it, false)
+                                  }
                               }
                               .addOnCompleteListener { proxy.close() }
                       }
@@ -2841,12 +2843,21 @@ jobs:
               }
 
               private var lastAddLot = ""
+              private var gatesHintAt = 0L
+              private fun gatesHint(lot: String) {
+                  val now = System.currentTimeMillis()
+                  if (now - gatesHintAt < 2500 || !scanning || screen != "scan") return
+                  if (now - lastAddAt < 2500) return   // 방금 QR로 넣은 직후엔 안내 안 함
+                  gatesHintAt = now
+                  showOverlay(0, lot, "Gates는 오른쪽 위 QR을 비춰주세요", GREY)
+              }
               /** 최근 읽힌 바코드 값 (글자 고르기에 같이 보여줌) */
               private var lastBar = ""
               private fun barcodeByRefs(raw: String): Parsed? {
                   if (refs.isEmpty()) return null
                   val c = raw.uppercase().filter { it.isLetterOrDigit() }
-                  val k = refs.keys.filter { it.length >= 6 }.firstOrNull { k -> c.contains(k.uppercase().filter { ch -> ch.isLetterOrDigit() }) } ?: return null
+                  val qr = raw.startsWith("[)>")
+                  val k = refs.keys.filter { it.length >= 6 && (qr || mkOf(it) != "Gates") }.firstOrNull { k -> c.contains(k.uppercase().filter { ch -> ch.isLetterOrDigit() }) } ?: return null
                   return Parsed(mkOf(k), k)
               }
               private fun nearLot(a: String, b: String): Boolean {
@@ -4474,6 +4485,8 @@ jobs:
 
           object Labels {
               private val reGatesS = Regex("S1\\d{9}")
+              /** 글자로 Gates LOT가 보였지만 QR이 안 읽힌 경우 (넣지 않고 안내만) */
+              const val GATES_QR = "GatesQR"
               private val rePL = Regex("P[L1I]\\d{8}")
               private val reXS = Regex("X[S5]\\d{4}-\\d{3}")
               private val rePoly = Regex("\\d{10}-\\d{3}")
@@ -4520,12 +4533,11 @@ jobs:
                       if (lot.isNotEmpty()) return Parsed("Gates", lot, if (part.isNotEmpty()) "P$part" else "", "$qty $unit".trim())
                   }
                   val r = raw.trim().uppercase()
-                  if (Regex("S1\\d{9}").matches(r)) return Parsed("Gates", r)
+                  // Gates LOT는 QR에서만 (위에서 처리) — 일반 바코드·글자로는 안 받음
                   if (Regex("PL\\d{8}").matches(r)) return Parsed("Semperflex", r)
                   // 바코드에 다른 값이 앞뒤로 붙어 있어도 LOT 부분만 찾기
                   val c = r.filter { it.isLetterOrDigit() }
                   Regex("PL\\d{8}").find(c)?.let { return Parsed("Semperflex", it.value) }
-                  Regex("(?<![0-9])S1\\d{9}(?![0-9])").find(c)?.let { return Parsed("Gates", it.value) }
                   return null
               }
 
@@ -4558,7 +4570,7 @@ jobs:
                       return Parsed("Semperflex", fixPL(m.value), "", if (q.isNotEmpty()) "$q M" else "")
                   }
                   // Gates : S 로트 글자
-                  reGatesS.find(n)?.let { return Parsed("Gates", it.value) }
+                  reGatesS.find(n)?.let { return Parsed(GATES_QR, it.value) }   // Gates는 QR로만 넣음 → 안내만
                   return null
               }
 
