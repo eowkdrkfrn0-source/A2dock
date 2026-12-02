@@ -3777,6 +3777,11 @@ jobs:
               class Sim(val it: RItem, val cands: List<RRef>)
               class Review(val bl: List<Pair<RItem, RRef>>, val sim: List<Sim>, val rackOnly: List<RItem>, val listOnly: List<RRef>)
 
+              private fun blSame(a: String, b: String): Boolean {
+                  val x = a.uppercase().filter { it.isLetterOrDigit() }; val y = b.uppercase().filter { it.isLetterOrDigit() }
+                  return x.isNotEmpty() && y.isNotEmpty() && (x == y || x.contains(y) || y.contains(x))
+              }
+
               /** 잘 헷갈리는 글자는 반만 다른 걸로 셈 */
               private val confuse = listOf("568", "0OQD", "1IL7", "2Z", "8B", "6G", "5S")
               private fun lotDiff(a: String, b: String): Double {
