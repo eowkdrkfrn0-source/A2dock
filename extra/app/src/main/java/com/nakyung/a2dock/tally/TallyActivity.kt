@@ -1410,8 +1410,10 @@ class TallyActivity : ComponentActivity() {
     /** 라벨에서 이 번호의 중량이 확인됐는지: 바코드 N/W, 또는 라벨 N/W·G/W 글자 */
     private fun weightOk(it: Item, bcW: Int?, ws: List<Double>): Boolean {
         if (it.kg <= 0 && it.gw <= 0.0) return true   // 패킹리스트에 중량이 없으면 LOT만
-        if (bcW != null && it.kg > 0 && kotlin.math.abs(bcW - it.kg) <= 1) return true
-        return ws.any { w -> (it.gw > 0 && kotlin.math.abs(w - it.gw) < 0.05) || (it.kg > 0 && kotlin.math.abs(w - it.kg) < 0.6) }
+        // 소수점은 버리고 kg 정수로 비교 (925.3 / 925.0 / 바코드 0925 → 모두 925)
+        val pl = setOfNotNull(it.kg.takeIf { k -> k > 0 }, if (it.gw > 0) kotlin.math.floor(it.gw).toInt() else null)
+        val lb = (listOfNotNull(bcW) + ws.map { w -> kotlin.math.floor(w).toInt() }).toSet()
+        return lb.any { it in pl }
     }
 
     private fun weightWait(key: String, it: Item, bcW: Int?, ws: List<Double>) {
