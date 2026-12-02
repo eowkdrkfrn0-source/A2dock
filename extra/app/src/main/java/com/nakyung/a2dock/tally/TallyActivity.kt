@@ -1250,6 +1250,10 @@ class TallyActivity : ComponentActivity() {
         return if (m.size == 1) m[0] else null
     }
 
+    private var multiUntil = 0L
+    private var lastMultiBeep = 0L
+    private val MULTI_HOLD_MS = 700L
+
     private fun onText(vt: Text) {
         if (!scanning) return
         val hits = HashMap<String, String>()
@@ -1259,6 +1263,18 @@ class TallyActivity : ComponentActivity() {
         }
         findCores(vt.text, hits)
         val now = SystemClock.elapsedRealtime()
+        // 아직 안 찍은 라벨이 한 화면에 2개 이상 보이면 아무것도 안 넣음 (옆 화물 번호가 같이 들어가는 사고 방지)
+        val fresh = hits.mapNotNull { (core, pre) -> if (core.startsWith("?")) null else resolve(core, pre) }
+            .map { "${it.first.coa}:${it.second.bd}" }.distinct()
+            .filter { k -> !history.contains(k) }
+        if (fresh.size >= 2) {
+            multiUntil = now + MULTI_HOLD_MS
+            fresh.forEach { seen.remove(it) }
+            notice("multi", "⚠ 라벨 ${fresh.size}개가 같이 보여요 — 하나만 크게 비춰주세요", GOLD, error = false)
+            if (now - lastMultiBeep > 1500) { lastMultiBeep = now; beep(ToneGenerator.TONE_PROP_NACK, 200) }
+            return
+        }
+        if (now < multiUntil) { fresh.forEach { seen.remove(it) }; return }
         for ((core, pre) in hits) {
             val unknown = core.startsWith("?")
             val r = if (unknown) null else resolve(core, pre)
