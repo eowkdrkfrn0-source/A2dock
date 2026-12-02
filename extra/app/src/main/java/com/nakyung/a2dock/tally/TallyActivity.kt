@@ -1256,7 +1256,7 @@ class TallyActivity : ComponentActivity() {
     private fun similarCore(a: String, b: String): Boolean {
         if (a.length != b.length || a == b) return a == b
         var d = 0
-        for (i in a.indices) if (a[i] != b[i]) { d++; if (d > 2) return false }
+        for (i in a.indices) if (a[i] != b[i]) { d++; if (d > 3) return false }
         return true
     }
 
