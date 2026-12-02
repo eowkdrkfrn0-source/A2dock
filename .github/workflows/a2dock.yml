@@ -2238,6 +2238,7 @@ jobs:
                       "scan" -> { stopCamera(); if (scanMode == "move") showMove() else showHome() }
                       "place" -> showHome()
                       "blv2" -> showBlList()
+                      "review" -> showHome()
                       else -> showHome()
                   }
               }
@@ -2592,6 +2593,10 @@ jobs:
                       c.addView(btn(if (contBl.isNotEmpty()) "🚛 컨테이너 입고 종료" else "입고 완료 (B/L 입력)", PURPLE) { finishBatch() })
                       content.addView(c)
                   }
+
+                  // 대조 확인 남은 것
+                  val rvn = review().let { it.bl.size + it.sim.size }
+                  if (rvn > 0) content.addView(btn("🔍 대조 확인 ${rvn}개 남음 — 눌러서 확인", Color.rgb(161, 98, 7)) { showReview() }.apply { minHeight = dp(50) })
 
                   // 입고
                   content.addView(secTitle("입 고", Color.rgb(45, 212, 191)))
@@ -3738,7 +3743,18 @@ jobs:
                   val filled = fillFromRefs()
                   save()
                   goneInfo.clear()
-                  toast("재고 남은 ${n}줄 읽음" + (if (gone.isNotEmpty()) " · 출고 끝난 ${gone.size}줄 뺌" else "") + if (filled > 0) " · 재고 ${filled}개 B/L·입고일 채움" else "")
+                  val rv = review()
+                  val linked = stock().count { refs.containsKey(it.lot) }
+                  val need = rv.bl.size + rv.sim.size
+                  val msg = "재고 남은 ${n}줄 읽음" + (if (gone.isNotEmpty()) " · 출고 끝난 ${gone.size}줄 뺌" else "") +
+                      "\n\n✅ 같은 LOT ${linked}개 묶었어요" + (if (filled > 0) " (품명·수량·B/L·입고일 ${filled}개 채움)" else "") +
+                      (if (rv.bl.isNotEmpty()) "\n⚠ B/L 다름 ${rv.bl.size}개" else "") +
+                      (if (rv.sim.isNotEmpty()) "\n🔍 비슷한 번호 ${rv.sim.size}개" else "") +
+                      (if (rv.rackOnly.isNotEmpty()) "\n❓ 짝 없음 (랙에만) ${rv.rackOnly.size}개" else "")
+                  val d = Dlg(this).setTitle("엑셀 대조").setMessage(msg)
+                  if (need > 0) d.setPositiveButton("확인하기") { _, _ -> showReview() }.setNegativeButton("나중에", null)
+                  else d.setPositiveButton("확인", null)
+                  d.show()
                   showRef()
               }
 
@@ -3751,9 +3767,144 @@ jobs:
                       if (s.bl.isBlank() && r.bl.isNotBlank()) { s.bl = r.bl; ch = true }
                       if (s.name.isBlank() || s.name.startsWith("P4") || (s.name != r.name && s.name.startsWith(r.name))) if (r.name.isNotBlank()) { s.name = r.name; ch = true }
                       if (r.inDate.isNotBlank() && s.inDate != r.inDate) { s.inDate = r.inDate; ch = true }
+                      if (s.qty.isBlank() && r.qty.isNotBlank()) { s.qty = r.qty; ch = true }
                       if (ch) n++
                   }
                   return n
+              }
+
+              // ======================= 대조 확인 (엑셀 ↔ 랙, 나중에라도 확인) =======================
+              class Sim(val it: RItem, val cands: List<RRef>)
+              class Review(val bl: List<Pair<RItem, RRef>>, val sim: List<Sim>, val rackOnly: List<RItem>, val listOnly: List<RRef>)
+
+              /** 잘 헷갈리는 글자는 반만 다른 걸로 셈 */
+              private val confuse = listOf("568", "0OQD", "1IL7", "2Z", "8B", "6G", "5S")
+              private fun lotDiff(a: String, b: String): Double {
+                  if (a.length != b.length) return 99.0
+                  var d = 0.0
+                  for (i in a.indices) if (a[i] != b[i]) d += if (confuse.any { a[i] in it && b[i] in it }) 0.5 else 1.0
+                  return d
+              }
+
+              private fun review(): Review {
+                  if (refs.isEmpty()) return Review(emptyList(), emptyList(), emptyList(), emptyList())
+                  val st = stock()
+                  val stockLots = st.map { it.lot }.toHashSet()
+                  val bl = st.mapNotNull { s ->
+                      val r = refs[s.lot] ?: return@mapNotNull null
+                      if (s.bl.isBlank() || r.bl.isBlank() || blSame(s.bl, r.bl) || s.ok == r.bl) null else s to r
+                  }.sortedBy { locSortKey(it.first.loc) }
+                  val listOnly = refs.values.filter { it.lot !in stockLots && !it.add }
+                  val sim = ArrayList<Sim>(); val rackOnly = ArrayList<RItem>()
+                  for (s in st.filter { !refs.containsKey(it.lot) }.sortedBy { locSortKey(it.loc) }) {
+                      val no = s.nm.split(',').toSet()
+                      val c = listOnly.filter { it.lot !in no && it.lot.length == s.lot.length && s.lot.indices.count { i -> s.lot[i] != it.lot[i] } <= 2 }
+                          .sortedWith(compareBy({ r -> if (s.bl.isNotBlank() && blSame(s.bl, r.bl)) 0 else 1 }, { r -> lotDiff(s.lot, r.lot) }))
+                          .take(3)
+                      if (c.isNotEmpty()) sim.add(Sim(s, c)) else rackOnly.add(s)
+                  }
+                  return Review(bl, sim, rackOnly, listOnly)
+              }
+
+              private fun showReview() {
+                  screen = "review"
+                  val rv = review()
+                  val content = vbox()
+                  if (refs.isEmpty()) content.addView(label("사무실 엑셀을 먼저 불러오세요 (재고 대조 → 엑셀 불러오기)", 15f, SUB))
+                  if (refs.isNotEmpty() && rv.bl.isEmpty() && rv.sim.isEmpty())
+                      content.addView(label("확인할 게 없어요 👍", 17f, GREEN, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, dp(8)) })
+
+                  if (rv.bl.isNotEmpty()) content.addView(secTitle("⚠ B/L 다름 ${rv.bl.size}", Color.rgb(243, 201, 138)))
+                  for ((s, r) in rv.bl) {
+                      val c = card()
+                      c.addView(label(s.lot, 18f, Color.WHITE, true))
+                      c.addView(label("${s.loc} · ${s.name}", 13f, SUB))
+                      c.addView(label("내 B/L    ${s.bl}", 15f, Color.WHITE))
+                      c.addView(label("엑셀 B/L  ${r.bl}", 15f, Color.rgb(243, 201, 138), true))
+                      c.addView(row(
+                          btn("엑셀 B/L로", Color.rgb(30, 110, 70)) {
+                              val old = s.bl; s.bl = r.bl; s.ok = ""
+                              log("B/L", s, "대조 확인: $old → ${r.bl}"); save(); showReview()
+                          },
+                          btn("내 B/L 유지", GREY) {
+                              s.ok = r.bl
+                              log("B/L", s, "대조 확인: 내 B/L 유지 (엑셀 ${r.bl})"); save(); showReview()
+                          }
+                      ))
+                      content.addView(c)
+                  }
+
+                  if (rv.sim.isNotEmpty()) content.addView(secTitle("🔍 비슷한 번호 ${rv.sim.size}", Color.rgb(96, 165, 250)))
+                  for (sm in rv.sim) {
+                      val s = sm.it
+                      val c = card()
+                      c.addView(label("랙  ${s.loc}", 13f, SUB))
+                      c.addView(label(s.lot, 18f, Color.WHITE, true))
+                      c.addView(label("${s.name} · B/L ${s.bl.ifBlank { "없음" }}", 12f, SUB))
+                      for (r in sm.cands) {
+                          val same = s.bl.isNotBlank() && blSame(s.bl, r.bl)
+                          c.addView(label("→ 혹시 ${r.lot} ?", 17f, Color.rgb(120, 190, 255), true).apply { setPadding(0, dp(8), 0, 0) })
+                          c.addView(label("${r.name} · B/L ${r.bl.ifBlank { "없음" }}" + if (same) "  ✓ B/L 같음" else "", 12f, if (same) GREEN else SUB))
+                          c.addView(row(
+                              btn("맞아요", Color.rgb(30, 110, 70)) {
+                                  val old = s.lot
+                                  s.lot = r.lot; s.mk = mkOf(r.lot); s.nm = ""
+                                  if (r.name.isNotBlank()) s.name = r.name
+                                  if (r.qty.isNotBlank()) s.qty = r.qty
+                                  if (s.bl.isBlank() && r.bl.isNotBlank()) s.bl = r.bl
+                                  if (r.inDate.isNotBlank()) s.inDate = r.inDate
+                                  log("LOT 고치기", s, "대조 확인: $old → ${r.lot}"); save(); toast("${r.lot} 로 고쳤어요"); showReview()
+                              },
+                              btn("아니에요", GREY) {
+                                  s.nm = (s.nm.split(',').filter { it.isNotBlank() } + r.lot).distinct().joinToString(",")
+                                  save(); showReview()
+                              }
+                          ))
+                      }
+                      content.addView(c)
+                  }
+
+                  if (rv.rackOnly.isNotEmpty() || rv.listOnly.isNotEmpty()) content.addView(secTitle("❓ 짝 없음", Color.rgb(248, 113, 113)))
+                  if (rv.rackOnly.isNotEmpty()) {
+                      content.addView(label("랙에만 있음 ${rv.rackOnly.size}개 — 가서 라벨을 다시 찍거나 눌러서 고치세요", 13f, RED, true))
+                      for (s in rv.rackOnly) content.addView(LinearLayout(this).apply {
+                          orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                          background = round(CARD, 10); setPadding(dp(12), dp(8), dp(8), dp(8))
+                          layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
+                          val t = vbox()
+                          t.addView(label("${s.loc}  ${s.lot}", 15f, Color.WHITE, true))
+                          t.addView(label("${s.name} · B/L ${s.bl.ifBlank { "없음" }}", 11f, SUB))
+                          addView(t, LinearLayout.LayoutParams(0, -2, 1f))
+                          addView(btn("고치기", BLUE) { fixLot(s) }.apply { minHeight = dp(40); textSize = 13f })
+                          addView(btn("+재고", GREY) { addPlus(s) }.apply { minHeight = dp(40); textSize = 13f })
+                      })
+                  }
+                  if (rv.listOnly.isNotEmpty()) {
+                      content.addView(label("엑셀에만 있음 ${rv.listOnly.size}개 — 아직 안 찍었거나 덜 들어온 것", 13f, Color.rgb(243, 201, 138), true).apply { setPadding(0, dp(10), 0, 0) })
+                      for (r in rv.listOnly.take(300)) content.addView(label("· ${r.lot}  ${r.name}  ${r.bl}", 12f, SUB))
+                  }
+                  page(topBar("대조 확인", "${rv.bl.size + rv.sim.size}", Color.rgb(234, 179, 8)), content, null)
+              }
+
+              /** 랙에만 있는 것: LOT 직접 고치기 (엑셀 LOT와 같으면 바로 묶임) */
+              private fun fixLot(s: RItem) {
+                  val e = field("올바른 LOT", s.lot)
+                  Dlg(this).setTitle("${s.loc} LOT 고치기").setView(vbox().apply { setPadding(dp(16), dp(8), dp(16), 0); addView(e) })
+                      .setPositiveButton("고치기") { _, _ ->
+                          val v = normLot(e.text.toString().trim().uppercase())
+                          if (v.length < 4 || v == s.lot) return@setPositiveButton
+                          val old = s.lot
+                          s.lot = v; s.mk = mkOf(v)
+                          refs[v]?.let { r ->
+                              if (r.name.isNotBlank()) s.name = r.name
+                              if (r.qty.isNotBlank()) s.qty = r.qty
+                              if (s.bl.isBlank() && r.bl.isNotBlank()) s.bl = r.bl
+                              if (r.inDate.isNotBlank()) s.inDate = r.inDate
+                          }
+                          log("LOT 고치기", s, "대조 확인: $old → $v"); save()
+                          toast(if (refs.containsKey(v)) "$v 로 고치고 엑셀과 묶었어요" else "$v 로 고쳤어요 (엑셀에는 없음)")
+                          showReview()
+                      }.setNegativeButton("취소", null).show()
               }
 
               // ======================= 재고 목록·대조 =======================
@@ -3768,6 +3919,7 @@ jobs:
                       btn("📷 캡처 불러오기", BLUE) { imgPurpose = "ref"; pickImages.launch("image/*") },
                       btn("📄 엑셀 불러오기", Color.rgb(30, 110, 70)) { pickXlsx.launch("*/*") }
                   ))
+                  if (refs.isNotEmpty()) c.addView(btn("🔍 대조 확인 (B/L 다름·비슷한 번호)", Color.rgb(161, 98, 7)) { showReview() })
                   if (refs.isNotEmpty()) c.addView(btn("목록 비우기") { ask("목록 비우기", "불러온 재고 목록을 지울까요? (재고는 그대로)", "지우기") { refs.clear(); save(); showRef() } })
                   content.addView(c)
                   if (refs.isNotEmpty()) {
@@ -4274,22 +4426,29 @@ jobs:
               var inDate: String,
               var loc: String,
               var batch: String,
-              var seq: Int
+              var seq: Int,
+              /** 대조 확인: 엑셀과 B/L이 달라도 내 B/L 유지하기로 한 엑셀 B/L 값 */
+              var ok: String = "",
+              /** 대조 확인: "아니에요"로 넘긴 비슷한 엑셀 LOT들 (쉼표) */
+              var nm: String = ""
           ) {
               fun key() = if (size.isNotBlank()) "$lot|$size" else lot
               /** 같은 객체를 유지한 채 값만 바꾸기 (화면에서 잡고 있는 참조가 안 끊기게) */
               fun copyFrom(o: RItem) {
                   mk = o.mk; lot = o.lot; name = o.name; qty = o.qty; size = o.size
-                  bl = o.bl; inDate = o.inDate; loc = o.loc; batch = o.batch; seq = o.seq
+                  bl = o.bl; inDate = o.inDate; loc = o.loc; batch = o.batch; seq = o.seq; ok = o.ok; nm = o.nm
               }
               fun toJson(): JSONObject = JSONObject().apply {
                   put("id", id); put("mk", mk); put("lot", lot); put("name", name); put("qty", qty); put("size", size)
                   put("bl", bl); put("in", inDate); put("loc", loc); put("batch", batch); put("seq", seq)
+                  if (ok.isNotEmpty()) put("ok", ok)
+                  if (nm.isNotEmpty()) put("nm", nm)
               }
               companion object {
                   fun of(o: JSONObject) = RItem(
                       o.optLong("id"), o.optString("mk"), o.optString("lot"), o.optString("name"), o.optString("qty"),
-                      o.optString("size"), o.optString("bl"), o.optString("in"), o.optString("loc"), o.optString("batch"), o.optInt("seq")
+                      o.optString("size"), o.optString("bl"), o.optString("in"), o.optString("loc"), o.optString("batch"), o.optInt("seq"),
+                      o.optString("ok"), o.optString("nm")
                   )
               }
           }
