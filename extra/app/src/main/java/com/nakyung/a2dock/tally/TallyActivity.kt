@@ -1407,6 +1407,25 @@ class TallyActivity : ComponentActivity() {
             updWarn()
         }
         if (!silent && error) { beep(ToneGenerator.TONE_SUP_ERROR, 400); vib(400) }
+        // 오류·경고(라벨 2개, 중량 다름 포함)는 확인 누르기 전까지 스캔 멈춤
+        if (screen == "scan" && !silent && (error || key == "multi" || key.startsWith("w"))) blockScan(msg, error)
+    }
+
+    private var blockDlg: AlertDialog? = null
+    private fun blockScan(msg: String, error: Boolean) {
+        if (blockDlg?.isShowing == true) return
+        scanning = false
+        if (!error) { beep(ToneGenerator.TONE_SUP_ERROR, 300); vib(300) }
+        blockDlg = com.nakyung.a2dock.Dlg(this)
+            .setTitle(if (error) "⛔ 오류 — 스캔 멈춤" else "⚠ 확인 필요 — 스캔 멈춤")
+            .setMessage("$msg\n\n확인을 누르면 다시 스캔해요.")
+            .setCancelable(false)
+            .setPositiveButton("확인") { _, _ ->
+                blockDlg = null
+                lastNotice.clear(); seen.clear(); multiUntil = 0L
+                tvStatus.text = "번호가 보이게 비추면 자동 인식"; tvStatus.setTextColor(Color.WHITE)
+                if (screen == "scan" && !testMode) scanning = true
+            }.show()
     }
 
     private fun myId(): String = try { Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "x" } catch (e: Exception) { "x" }
