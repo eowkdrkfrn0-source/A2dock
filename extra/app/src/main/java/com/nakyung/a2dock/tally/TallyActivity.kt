@@ -1330,9 +1330,13 @@ class TallyActivity : ComponentActivity() {
             // 중량 확인: 라벨이 하나만 보이고 중량 숫자(925.0 / 925.3)가 읽혔는데 패킹리스트 G/W와 다르면 → 번호 오인식
             if (r != null && hits.size == 1 && r.second.gw > 0 && !history.contains(key)) {
                 val ws = labelWeights(vt.text)
-                if (ws.size >= 2 && ws.none { kotlin.math.abs(it - r.second.gw) < 0.05 }) {
+                // 패킹리스트와 라벨 중량 기준이 달라도 다 막히지 않게: 비슷한 번호(오인식 후보)의 중량과 맞을 때만 막음
+                val other = if (ws.size >= 2 && ws.none { kotlin.math.abs(it - r.second.gw) < 0.05 })
+                    r.first.items.firstOrNull { o -> o.bd != r.second.bd && similarCore(o.core, r.second.core) && ws.any { kotlin.math.abs(it - o.gw) < 0.05 } }
+                else null
+                if (other != null) {
                     seen.remove(key)
-                    notice("w$key", "⚠ 중량 다름 — 라벨 ${ws.joinToString("/") { fmt1(it) }}kg · #${r.second.bd}는 ${fmt1(r.second.gw)}kg (번호 잘못 읽음?)", GOLD, error = false)
+                    notice("w$key", "⚠ 중량 다름 — 라벨 ${ws.joinToString("/") { fmt1(it) }}kg는 #${other.bd} 중량 · #${r.second.bd}(${fmt1(r.second.gw)}kg)로 잘못 읽음", GOLD, error = false)
                     continue
                 }
             }
