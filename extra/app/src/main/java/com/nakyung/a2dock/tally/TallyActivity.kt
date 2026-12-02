@@ -1287,6 +1287,13 @@ class TallyActivity : ComponentActivity() {
         return false
     }
 
+    /** 라벨의 중량 숫자 (N/W·G/W: 925.0, 925.3) — 날짜(2026.11.23)는 제외 */
+    private val wRe = Regex("""(?<![\d.])(\d{3,4})[.,](\d)(?![\d.])""")
+    private fun labelWeights(t: String): List<Double> =
+        wRe.findAll(t).mapNotNull { m -> "${m.groupValues[1]}.${m.groupValues[2]}".toDoubleOrNull() }
+            .filter { it in 100.0..3000.0 }.distinct().toList()
+    private fun fmt1(d: Double) = String.format(java.util.Locale.US, "%.1f", d)
+
     private var multiUntil = 0L
     private var lastMultiBeep = 0L
     private val MULTI_HOLD_MS = 700L
@@ -1319,6 +1326,15 @@ class TallyActivity : ComponentActivity() {
                 r != null -> "${r.first.coa}:${r.second.bd}"
                 unknown -> "x$core"
                 else -> "a$core"
+            }
+            // 중량 확인: 라벨이 하나만 보이고 중량 숫자(925.0 / 925.3)가 읽혔는데 패킹리스트 G/W와 다르면 → 번호 오인식
+            if (r != null && hits.size == 1 && r.second.gw > 0 && !history.contains(key)) {
+                val ws = labelWeights(vt.text)
+                if (ws.size >= 2 && ws.none { kotlin.math.abs(it - r.second.gw) < 0.05 }) {
+                    seen.remove(key)
+                    notice("w$key", "⚠ 중량 다름 — 라벨 ${ws.joinToString("/") { fmt1(it) }}kg · #${r.second.bd}는 ${fmt1(r.second.gw)}kg (번호 잘못 읽음?)", GOLD, error = false)
+                    continue
+                }
             }
             val list = seen.getOrPut(key) { mutableListOf() }
             list.add(now)
