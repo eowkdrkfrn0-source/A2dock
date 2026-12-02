@@ -129,6 +129,24 @@ class TallyActivity : ComponentActivity() {
     private lateinit var slotsBox: LinearLayout
     private lateinit var tvProg: TextView
     private lateinit var tvStatus: TextView
+    private var tvWarn: TextView? = null
+    /** 이번 작업 중 뜬 경고 (최근 50개) */
+    private val warnLog = ArrayList<Pair<Long, String>>()
+    private fun hhmmss(t: Long) = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(t))
+    private fun updWarn() {
+        val v = tvWarn ?: return
+        if (warnLog.isEmpty()) { v.visibility = View.GONE; return }
+        v.visibility = View.VISIBLE
+        v.text = warnLog.take(2).joinToString("\n") { "${hhmmss(it.first)}  ${it.second}" } + "\n▸ 눌러서 경고 ${warnLog.size}개 전체 보기"
+    }
+    private fun showWarnLog() {
+        val box = vbox().apply { setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        for ((t, m) in warnLog) box.addView(label("${hhmmss(t)}  $m", 15f, Color.WHITE).apply { setPadding(0, dp(6), 0, dp(6)) })
+        com.nakyung.a2dock.Dlg(this).setTitle("경고 기록 (${warnLog.size})")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("확인", null)
+            .setNeutralButton("지우기") { _, _ -> warnLog.clear(); updWarn() }.show()
+    }
     private lateinit var btnTorch: Button
     private lateinit var btnZoom: Button
 
@@ -1009,6 +1027,13 @@ class TallyActivity : ComponentActivity() {
         btnTorch = btn("🔦") { toggleTorch() }
         btnZoom = btn("1x") { cycleZoom() }
         bottom.addView(tvStatus)
+        tvWarn = label("", 14f, GOLD, true).apply {
+            background = round(Color.argb(150, 70, 50, 10), 10); setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = if (warnLog.isEmpty()) View.GONE else View.VISIBLE
+            setOnClickListener { showWarnLog() }
+        }
+        bottom.addView(tvWarn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        updWarn()
         if (test) bottom.addView(row(btn("↩ 되돌리기", Color.rgb(90, 70, 40)) { undo() }, btn("⌨ 번호입력") { manualInput() }))
         else bottom.addView(row(btn("↩ 되돌리기", Color.rgb(90, 70, 40)) { undo() }, btn("⌨ 번호입력") { manualInput() }, btnTorch, btnZoom))
         bottom.addView(row(btn("📋 결과·컨지정", PRIMARY) { showResult() }, btn("⚙ 설정") { showSetup() }))
@@ -1375,6 +1400,12 @@ class TallyActivity : ComponentActivity() {
         if (now - (lastNotice[key] ?: 0L) < 4000) return
         lastNotice[key] = now
         if (screen == "scan") { tvStatus.text = msg; tvStatus.setTextColor(color) } else toast(msg)
+        // 경고는 기록해 두고 스캔 화면 아래에 계속 보여줌 (다음 스캔에 가려져도 확인 가능)
+        if ((error || color == GOLD || color == RED) && (!silent || key.startsWith("mis"))) {
+            warnLog.add(0, Pair(System.currentTimeMillis(), msg))
+            while (warnLog.size > 50) warnLog.removeAt(warnLog.size - 1)
+            updWarn()
+        }
         if (!silent && error) { beep(ToneGenerator.TONE_SUP_ERROR, 400); vib(400) }
     }
 
