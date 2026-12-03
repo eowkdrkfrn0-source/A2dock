@@ -157,6 +157,9 @@ class TallyActivity : ComponentActivity() {
     }
     private lateinit var btnTorch: Button
     private lateinit var btnZoom: Button
+    /** 바코드만 모드: 글자 인식 끄고 바코드(LOT+중량)로만 등록 */
+    private var bcOnly = false
+    private fun bcLabel() = if (bcOnly) "📊 바코드만" else "🔤 바코드+글자"
 
     private val CONFIRM = 3
     private val WINDOW_MS = 3500L
@@ -1047,6 +1050,17 @@ class TallyActivity : ComponentActivity() {
         }
         btnTorch = btn("🔦") { toggleTorch() }
         btnZoom = btn("1x") { cycleZoom() }
+        bcOnly = getSharedPreferences("tally_ui", MODE_PRIVATE).getBoolean("bcOnly", false)
+        val btnMode = btn(bcLabel(), if (bcOnly) Color.rgb(30, 90, 140) else Color.rgb(60, 66, 80)) { }
+        btnMode.setOnClickListener {
+            bcOnly = !bcOnly
+            getSharedPreferences("tally_ui", MODE_PRIVATE).edit().putBoolean("bcOnly", bcOnly).apply()
+            btnMode.text = bcLabel()
+            btnMode.background = round(if (bcOnly) Color.rgb(30, 90, 140) else Color.rgb(60, 66, 80), 12)
+            seen.clear(); bcSeen.clear(); lastWs = emptyList()
+            tvStatus.text = if (bcOnly) "바코드만 읽어요 — 바코드를 정면으로 비추세요" else "번호가 보이게 비추면 자동 인식"
+            tvStatus.setTextColor(Color.WHITE)
+        }
         bottom.addView(tvStatus)
         tvWarn = label("", 14f, GOLD, true).apply {
             background = round(Color.argb(150, 70, 50, 10), 10); setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -1055,6 +1069,7 @@ class TallyActivity : ComponentActivity() {
         }
         bottom.addView(tvWarn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         updWarn()
+        if (!test) bottom.addView(btnMode, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(4) })
         if (test) bottom.addView(row(btn("↩ 되돌리기", Color.rgb(90, 70, 40)) { undo() }, btn("⌨ 번호입력") { manualInput() }))
         else bottom.addView(row(btn("↩ 되돌리기", Color.rgb(90, 70, 40)) { undo() }, btn("⌨ 번호입력") { manualInput() }, btnTorch, btnZoom))
         bottom.addView(row(btn("📋 결과·컨지정", PRIMARY) { showResult() }, btn("⚙ 설정") { showSetup() }))
@@ -1242,7 +1257,7 @@ class TallyActivity : ComponentActivity() {
         barcoder.process(img)
             .addOnSuccessListener { onBarcodes(it) }
             .addOnCompleteListener {
-                if (!scanning) { proxy.close(); return@addOnCompleteListener }
+                if (!scanning || bcOnly) { proxy.close(); return@addOnCompleteListener }
                 recognizer.process(img)
                     .addOnSuccessListener { onText(it) }
                     .addOnCompleteListener { proxy.close() }
