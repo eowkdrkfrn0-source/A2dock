@@ -138,6 +138,10 @@ class TallyActivity : ComponentActivity() {
     private lateinit var tvProg: TextView
     private lateinit var tvStatus: TextView
     private var tvWarn: TextView? = null
+    /** 마지막으로 읽힌 바코드 값 (읽히는지 확인용) */
+    private var tvBc: TextView? = null
+    private var bcShownAt = 0L
+    private var frameNo = 0L
     /** 이번 작업 중 뜬 경고 (최근 50개) */
     private val warnLog = ArrayList<Pair<Long, String>>()
     private fun hhmmss(t: Long) = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(t))
@@ -1062,6 +1066,8 @@ class TallyActivity : ComponentActivity() {
             tvStatus.setTextColor(Color.WHITE)
         }
         bottom.addView(tvStatus)
+        tvBc = label("바코드: -", 12f, Color.rgb(170, 180, 195)).apply { gravity = Gravity.CENTER }
+        if (!test) bottom.addView(tvBc)
         tvWarn = label("", 14f, GOLD, true).apply {
             background = round(Color.argb(150, 70, 50, 10), 10); setPadding(dp(10), dp(6), dp(10), dp(6))
             visibility = if (warnLog.isEmpty()) View.GONE else View.VISIBLE
@@ -1092,6 +1098,10 @@ class TallyActivity : ComponentActivity() {
             if (com.nakyung.a2dock.Th.light) { implementationMode = PreviewView.ImplementationMode.COMPATIBLE; com.nakyung.a2dock.Th.keep(this) }
         }
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
+        // 바코드는 이 네모 안에 오게 (가운데를 원래 선명도로 잘라서 읽음)
+        if (!test) root.addView(View(this).apply {
+            background = GradientDrawable().apply { setStroke(dp(2), Color.argb(170, 255, 255, 255)); cornerRadius = dp(10).toFloat() }
+        }, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.82).toInt(), dp(190), Gravity.CENTER))
         root.addView(topPanel, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(10), dp(10), dp(10), 0) })
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(10), 0, dp(10), dp(10)) })
         setContentView(root)
@@ -1253,8 +1263,10 @@ class TallyActivity : ComponentActivity() {
         val media = proxy.image
         if (media == null || !scanning) { proxy.close(); return }
         val img = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-        // 바코드 먼저(정확), 그다음 글자
-        barcoder.process(img)
+        // 바코드: 가운데를 원래 선명도로 잘라서 (큰 4K 화면을 인식기가 줄여 읽으면 막대가 뭉개짐), 3장 중 1장은 전체 화면
+        frameNo++
+        val bcImg = if (frameNo % 3L != 0L) (try { centerCrop(media, proxy.imageInfo.rotationDegrees) } catch (e: Exception) { null } ?: img) else img
+        barcoder.process(bcImg)
             .addOnSuccessListener { onBarcodes(it) }
             .addOnCompleteListener {
                 if (!scanning || bcOnly) { proxy.close(); return@addOnCompleteListener }
@@ -1262,6 +1274,24 @@ class TallyActivity : ComponentActivity() {
                     .addOnSuccessListener { onText(it) }
                     .addOnCompleteListener { proxy.close() }
             }
+    }
+
+    /** YUV 화면 가운데를 잘라 NV21로 (바코드용, 밝기만 씀) */
+    @androidx.annotation.OptIn(ExperimentalGetImage::class)
+    private fun centerCrop(media: android.media.Image, rot: Int): InputImage? {
+        val w = media.width; val h = media.height
+        if (w <= 2000 && h <= 1200) return null   // 이미 작으면 그대로
+        val cw = (minOf(w, 2000) / 2) * 2; val ch = (minOf(h, 1200) / 2) * 2
+        val x0 = ((w - cw) / 2) and 1.inv(); val y0 = ((h - ch) / 2) and 1.inv()
+        val yp = media.planes[0]; val buf = yp.buffer; val rs = yp.rowStride; val ps = yp.pixelStride
+        val out = ByteArray(cw * ch * 3 / 2)
+        if (ps == 1) {
+            for (r in 0 until ch) { buf.position((y0 + r) * rs + x0); buf.get(out, r * cw, cw) }
+        } else {
+            for (r in 0 until ch) for (c in 0 until cw) out[r * cw + c] = buf.get((y0 + r) * rs + (x0 + c) * ps)
+        }
+        java.util.Arrays.fill(out, cw * ch, out.size, 128.toByte())
+        return InputImage.fromByteArray(out, cw, ch, rot, InputImage.IMAGE_FORMAT_NV21)
     }
 
     // ---------- 번호 찾기 ----------
@@ -1368,8 +1398,12 @@ class TallyActivity : ComponentActivity() {
     private val bcRe = Regex("""(20\d{6})([A-Z])(\d{6})(\d{4})?""")
 
     private fun onBarcodes(list: List<com.google.mlkit.vision.barcode.common.Barcode>) {
-        if (!scanning || list.isEmpty()) return
         val now = SystemClock.elapsedRealtime()
+        tvBc?.let { tv ->
+            if (list.isNotEmpty()) { tv.text = "바코드: " + list.mapNotNull { it.rawValue }.joinToString("  |  ").take(80); tv.setTextColor(Color.rgb(120, 220, 160)); bcShownAt = now }
+            else if (now - bcShownAt > 2500) { tv.text = "바코드: 안 읽힘"; tv.setTextColor(Color.rgb(170, 180, 195)) }
+        }
+        if (!scanning || list.isEmpty()) return
         data class Hit(val key: String, val r: Pair<Booking, Item>?, val core: String, val w: Int?)
         val hits = ArrayList<Hit>()
         for (bc in list) {

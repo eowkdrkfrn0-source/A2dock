@@ -3134,12 +3134,31 @@ jobs:
                   camera = null
               }
 
+              private var rFrame = 0L
+              /** YUV 화면 가운데를 잘라 NV21로 (바코드용, 밝기만 씀) */
+              @androidx.annotation.OptIn(ExperimentalGetImage::class)
+              private fun centerCrop(media: android.media.Image, rot: Int): InputImage? {
+                  val w = media.width; val h = media.height
+                  if (w <= 2000 && h <= 1200) return null
+                  val cw = (minOf(w, 2000) / 2) * 2; val ch = (minOf(h, 1200) / 2) * 2
+                  val x0 = ((w - cw) / 2) and 1.inv(); val y0 = ((h - ch) / 2) and 1.inv()
+                  val yp = media.planes[0]; val buf = yp.buffer; val rs = yp.rowStride; val ps = yp.pixelStride
+                  val out = ByteArray(cw * ch * 3 / 2)
+                  if (ps == 1) { for (r in 0 until ch) { buf.position((y0 + r) * rs + x0); buf.get(out, r * cw, cw) } }
+                  else { for (r in 0 until ch) for (c in 0 until cw) out[r * cw + c] = buf.get((y0 + r) * rs + (x0 + c) * ps) }
+                  java.util.Arrays.fill(out, cw * ch, out.size, 128.toByte())
+                  return InputImage.fromByteArray(out, cw, ch, rot, InputImage.IMAGE_FORMAT_NV21)
+              }
+
               @androidx.annotation.OptIn(ExperimentalGetImage::class)
               private fun analyze(proxy: ImageProxy) {
                   val media = proxy.image
                   if (media == null || !scanning) { proxy.close(); return }
                   val img = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-                  barRec.process(img).addOnCompleteListener { bt ->
+                  // 바코드·QR: 가운데를 원래 선명도로 잘라서 (3장 중 1장은 전체 화면)
+                  rFrame++
+                  val bcImg = if (rFrame % 3L != 0L) (try { centerCrop(media, proxy.imageInfo.rotationDegrees) } catch (e: Exception) { null } ?: img) else img
+                  barRec.process(bcImg).addOnCompleteListener { bt ->
                       var found: Parsed? = null
                       val raws = ArrayList<String>()
                       if (bt.isSuccessful) {
