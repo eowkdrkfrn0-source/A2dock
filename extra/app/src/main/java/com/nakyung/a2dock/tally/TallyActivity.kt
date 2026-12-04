@@ -1269,7 +1269,8 @@ class TallyActivity : ComponentActivity() {
         barcoder.process(bcImg)
             .addOnSuccessListener { onBarcodes(it) }
             .addOnCompleteListener {
-                if (!scanning || bcOnly) { proxy.close(); return@addOnCompleteListener }
+                val needW = bcOnly && SystemClock.elapsedRealtime() - bcNoWAt < 1500
+                if (!scanning || (bcOnly && !needW)) { proxy.close(); return@addOnCompleteListener }
                 recognizer.process(img)
                     .addOnSuccessListener { onText(it) }
                     .addOnCompleteListener { proxy.close() }
@@ -1387,8 +1388,10 @@ class TallyActivity : ComponentActivity() {
 
     /** 라벨의 중량 숫자 (N/W·G/W: 925.0, 925.3) — 날짜(2026.11.23)는 제외 */
     private val wRe = Regex("""(?<![\d.])(\d{3,4})[.,](\d)(?![\d.])""")
+    private val wRe2 = Regex("""[NG]\s*/?\s*W\s*[:;.]?\s*(\d{3,4})(?![\d.,])""")
     private fun labelWeights(t: String): List<Double> =
-        wRe.findAll(t).mapNotNull { m -> "${m.groupValues[1]}.${m.groupValues[2]}".toDoubleOrNull() }
+        (wRe.findAll(t).mapNotNull { m -> "${m.groupValues[1]}.${m.groupValues[2]}".toDoubleOrNull() } +
+            wRe2.findAll(t.uppercase()).mapNotNull { m -> m.groupValues[1].toDoubleOrNull() })
             .filter { it in 100.0..3000.0 }.distinct().toList()
     private fun fmt1(d: Double) = String.format(java.util.Locale.US, "%.1f", d)
 
@@ -1434,6 +1437,7 @@ class TallyActivity : ComponentActivity() {
                 continue
             }
             bcLastKey = h.key; bcLastAt = now; bcLastW = h.w
+            if (h.w == null && !history.contains(h.key)) bcNoWAt = now
             // 바코드 중량(N/W)이 패킹리스트와 다르고 비슷한 번호의 중량과 맞으면 → 앞자리 오인식
             if (h.w != null && r.second.kg > 0 && kotlin.math.abs(h.w - r.second.kg) > 1 && !history.contains(h.key)) {
                 val other = r.first.items.firstOrNull { o -> o.bd != r.second.bd && similarCore(o.core, r.second.core) && kotlin.math.abs(h.w - o.kg) <= 1 }
@@ -1455,6 +1459,8 @@ class TallyActivity : ComponentActivity() {
 
     // ---------- 중량 확인 (LOT + 중량 둘 다 맞아야 등록) ----------
     private var bcLastW: Int? = null
+    /** 중량 없는 바코드를 본 시각 (바코드만 모드에서도 잠깐 글자로 중량 읽기) */
+    private var bcNoWAt = 0L
     private var lastWs: List<Double> = emptyList()
     private var lastWsAt = 0L
 
@@ -1489,6 +1495,7 @@ class TallyActivity : ComponentActivity() {
         val now = SystemClock.elapsedRealtime()
         val wsFrame = labelWeights(vt.text)
         if (wsFrame.isNotEmpty()) { lastWs = wsFrame; lastWsAt = now }
+        if (bcOnly) return   // 바코드만 모드: 글자는 중량 확인용으로만
         // 아직 안 찍은 라벨이 한 화면에 2개 이상 보이면 아무것도 안 넣음 (옆 화물 번호가 같이 들어가는 사고 방지)
         val fresh = hits.mapNotNull { (core, pre) -> if (core.startsWith("?")) null else resolve(core, pre) }
             .map { "${it.first.coa}:${it.second.bd}" }.distinct()
