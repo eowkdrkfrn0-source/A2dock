@@ -162,14 +162,18 @@ class TallyActivity : ComponentActivity() {
     private lateinit var btnTorch: Button
     private lateinit var btnZoom: Button
     /** 바코드만 모드: 글자 인식 끄고 바코드(LOT+중량)로만 등록 */
-    private var bcOnly = false
+    private var bcOnly = true
     private fun bcLabel() = if (bcOnly) "📊 바코드만" else "🔤 바코드+글자"
 
     private val CONFIRM = 3
     private val WINDOW_MS = 3500L
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (!uris.isNullOrEmpty()) importSources(uris.map { u -> Pair(nameOf(u)) { contentResolver.openInputStream(u)!! } })
+        if (!uris.isNullOrEmpty()) {
+            val (imgs, docs) = uris.partition { u -> (contentResolver.getType(u) ?: "").startsWith("image/") }
+            if (docs.isNotEmpty()) importSources(docs.map { u -> Pair(nameOf(u)) { contentResolver.openInputStream(u)!! } })
+            imgs.forEach { readNotice(it) }
+        }
     }
     /** 패킹리스트 통지 캡처 → 제품명·컬러 읽기 */
     private val pickNotice = registerForActivityResult(ActivityResultContracts.GetContent()) { u -> if (u != null) readNotice(u) }
@@ -198,6 +202,7 @@ class TallyActivity : ComponentActivity() {
         })
         val shared = intent?.action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW)
         showSetup(); handleIncoming(intent)
+        takeNotices(intent)
         // 끊긴 곳에서 이어하기 (1시간 안에 스캔·결과 화면에서 꺼졌으면)
         if (!shared && savedInstanceState == null) {
             val nv = getSharedPreferences("nav", MODE_PRIVATE)
@@ -215,6 +220,15 @@ class TallyActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncoming(intent)
+        takeNotices(intent)
+    }
+
+    /** 한울로 공유된 '패킹리스트 통지' 사진 → 제품명·컬러 채우기 */
+    private fun takeNotices(i: Intent?) {
+        val ps = i?.getStringArrayExtra("notices") ?: return
+        i.removeExtra("notices")
+        if (screen != "setup") showSetup()
+        for (pth in ps) readNotice(android.net.Uri.fromFile(java.io.File(pth)))
     }
 
     override fun onResume() {
@@ -1234,7 +1248,7 @@ class TallyActivity : ComponentActivity() {
         }
         btnTorch = btn("🔦") { toggleTorch() }
         btnZoom = btn("1x") { cycleZoom() }
-        bcOnly = getSharedPreferences("tally_ui", MODE_PRIVATE).getBoolean("bcOnly", false)
+        bcOnly = getSharedPreferences("tally_ui", MODE_PRIVATE).getBoolean("bcOnly", true)
         val btnMode = btn(bcLabel(), if (bcOnly) Color.rgb(30, 90, 140) else Color.rgb(60, 66, 80)) { }
         btnMode.setOnClickListener {
             bcOnly = !bcOnly

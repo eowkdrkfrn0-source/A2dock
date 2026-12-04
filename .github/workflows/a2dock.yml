@@ -2487,8 +2487,14 @@ jobs:
                   val tableRows = ArrayList<RRef>(); val tableText = StringBuilder()
                   val labels = ArrayList<Parsed>()
                   var nTable = 0; var nLabel = 0; var nCargo = 0; var nGates = 0
+                  val notices = ArrayList<String>()
                   fun done() {
                       dlg.dismiss()
+                      // 패킹리스트 통지(제품명·컬러 표)는 탈리로 넘김
+                      if (notices.isNotEmpty()) {
+                          startActivity(Intent(this, com.nakyung.a2dock.tally.TallyActivity::class.java).putExtra("notices", notices.toTypedArray()))
+                          if (notices.size == uris.size) return
+                      }
                       val v = verifyLabels(labels)
                       if (nTable > 0) applyOut(tableRows, tableText.toString()) else showHome()
                       val msg = StringBuilder("사진 ${uris.size}장")
@@ -2515,6 +2521,16 @@ jobs:
                           textRec.process(img).addOnCompleteListener { tt ->
                               val t = if (tt.isSuccessful) tt.result else null
                               val rows = try { t?.let { Labels.rows(it) } ?: emptyList() } catch (e: Exception) { emptyList() }
+                              val up = (t?.text ?: "").uppercase()
+                              if (up.contains("PACKING") && (up.contains("COLOR") || up.contains("COA") || up.contains("D.PORT"))) {
+                                  // 통지 사진: 캐시에 복사해서 탈리로
+                                  try {
+                                      val f = java.io.File(cacheDir, "notice_${System.currentTimeMillis()}_$i.jpg")
+                                      contentResolver.openInputStream(uris[i])?.use { ins -> f.outputStream().use { ins.copyTo(it) } }
+                                      notices.add(f.absolutePath)
+                                  } catch (e: Exception) { }
+                                  next(i + 1); return@addOnCompleteListener
+                              }
                               when {
                                   bc.isEmpty() && rows.size >= 2 -> { nTable++; tableRows.addAll(rows); tableText.append(t?.text ?: "").append('\n') }
                                   bc.isNotEmpty() -> { nLabel++; labels.addAll(bc) }
