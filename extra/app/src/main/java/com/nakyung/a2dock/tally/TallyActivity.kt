@@ -1396,7 +1396,8 @@ class TallyActivity : ComponentActivity() {
     private val bcSeen = HashMap<String, MutableList<Long>>()
     private var bcLastKey = ""
     private var bcLastAt = 0L
-    private val bcRe = Regex("""(20\d{6})([A-Z])(\d{6})(\d{4})?""")
+    /** 바코드 형식 2가지: Z0500 20261123 S040015 0925 (8자리 날짜) / 0A 261121 A010043 0987 (6자리 날짜) */
+    private val bcRe = Regex("""(\d{6,8})([A-Z])(\d{6})(\d{4})?""")
 
     private fun onBarcodes(list: List<com.google.mlkit.vision.barcode.common.Barcode>) {
         val now = SystemClock.elapsedRealtime()
@@ -1410,7 +1411,7 @@ class TallyActivity : ComponentActivity() {
         for (bc in list) {
             val t = (bc.rawValue ?: continue).uppercase().filter { it.isLetterOrDigit() }
             val m = bcRe.find(t) ?: continue
-            val core = m.groupValues[1] + m.groupValues[2] + m.groupValues[3]
+            val core = "20" + m.groupValues[1].takeLast(6) + m.groupValues[2] + m.groupValues[3]
             val pre = t.substring(0, m.range.first)
             val w = m.groupValues[4].toIntOrNull()
             val r = if (byCore.containsKey(core)) resolve(core, pre) else null
