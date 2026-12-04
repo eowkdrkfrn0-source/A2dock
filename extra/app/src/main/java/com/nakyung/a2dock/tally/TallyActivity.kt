@@ -1101,7 +1101,7 @@ class TallyActivity : ComponentActivity() {
         // 바코드는 이 네모 안에 오게 (가운데를 원래 선명도로 잘라서 읽음)
         if (!test) root.addView(View(this).apply {
             background = GradientDrawable().apply { setStroke(dp(2), Color.argb(170, 255, 255, 255)); cornerRadius = dp(10).toFloat() }
-        }, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.82).toInt(), dp(190), Gravity.CENTER))
+        }, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.8).toInt(), (resources.displayMetrics.widthPixels * 0.8 * 1200 / 1800).toInt(), Gravity.CENTER))
         root.addView(topPanel, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(dp(10), dp(10), dp(10), 0) })
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(10), 0, dp(10), dp(10)) })
         setContentView(root)
@@ -1280,8 +1280,9 @@ class TallyActivity : ComponentActivity() {
     @androidx.annotation.OptIn(ExperimentalGetImage::class)
     private fun centerCrop(media: android.media.Image, rot: Int): InputImage? {
         val w = media.width; val h = media.height
-        if (w <= 2000 && h <= 1200) return null   // 이미 작으면 그대로
-        val cw = (minOf(w, 2000) / 2) * 2; val ch = (minOf(h, 1200) / 2) * 2
+        if (w * h <= 2_400_000) return null   // 이미 작으면 그대로
+        val port = rot == 90 || rot == 270   // 세로 화면: 화면 가로 = 센서 세로
+        val cw = (minOf(w, if (port) 1200 else 1800) / 2) * 2; val ch = (minOf(h, if (port) 1800 else 1200) / 2) * 2
         val x0 = ((w - cw) / 2) and 1.inv(); val y0 = ((h - ch) / 2) and 1.inv()
         val yp = media.planes[0]; val buf = yp.buffer; val rs = yp.rowStride; val ps = yp.pixelStride
         val out = ByteArray(cw * ch * 3 / 2)
