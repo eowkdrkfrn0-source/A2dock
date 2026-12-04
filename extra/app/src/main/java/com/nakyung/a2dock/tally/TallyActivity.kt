@@ -530,7 +530,7 @@ class TallyActivity : ComponentActivity() {
                 saveState(); redraw()
             }
             .setNeutralButton("이어서 ($next~)") { _, _ ->
-                hdr.getOrPut(coa) { HashMap() }["gstart"] = next.toString()
+                hdr.getOrPut(coa) { HashMap() }.apply { this["gstart"] = next.toString(); remove("gnums") }
                 saveState(); redraw()
             }
             .setNegativeButton("취소", null).show()
