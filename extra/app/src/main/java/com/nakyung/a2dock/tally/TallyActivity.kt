@@ -171,6 +171,8 @@ class TallyActivity : ComponentActivity() {
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (!uris.isNullOrEmpty()) importSources(uris.map { u -> Pair(nameOf(u)) { contentResolver.openInputStream(u)!! } })
     }
+    /** 패킹리스트 통지 캡처 → 제품명·컬러 읽기 */
+    private val pickNotice = registerForActivityResult(ActivityResultContracts.GetContent()) { u -> if (u != null) readNotice(u) }
     private val camPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) startCamera() else toast("카메라 권한이 필요합니다")
     }
@@ -491,6 +493,99 @@ class TallyActivity : ComponentActivity() {
     private fun dockOf(coa: String): String = hdr[coa]?.get("dock") ?: ""
     private fun dockText(coa: String): String = dockOf(coa).let { d -> if (d.isEmpty()) "" else d.split(',').joinToString(" · ") { "${it.trim()}번 도크" } }
 
+    // ---------- 제품명 · 컬러 ----------
+    private fun prodOf(coa: String) = hdr[coa]?.get("prod") ?: ""
+    private fun colorOf(coa: String) = hdr[coa]?.get("color") ?: ""
+    private val COLORS = linkedMapOf(
+        "BLUE" to Color.rgb(59, 130, 246), "RED" to Color.rgb(239, 68, 68), "GREEN" to Color.rgb(34, 197, 94),
+        "YELLOW" to Color.rgb(234, 179, 8), "ORANGE" to Color.rgb(249, 115, 22), "WHITE" to Color.rgb(229, 231, 235),
+        "BLACK" to Color.rgb(60, 60, 60), "PURPLE" to Color.rgb(168, 85, 247), "PINK" to Color.rgb(236, 72, 153),
+        "BROWN" to Color.rgb(146, 94, 56), "GRAY" to Color.rgb(148, 163, 184))
+    private fun colorEmoji(c: String) = when (c.uppercase()) {
+        "BLUE" -> "🔵"; "RED" -> "🔴"; "GREEN" -> "🟢"; "YELLOW" -> "🟡"; "ORANGE" -> "🟠"; "WHITE" -> "⚪"
+        "BLACK" -> "⚫"; "PURPLE" -> "🟣"; "BROWN" -> "🟤"; "" -> ""; else -> "◼"
+    }
+    /** 화면에 보일 발신번호: "SHG 81366 🔵" */
+    private fun coaTitle(coa: String): String {
+        val p = prodOf(coa); val c = colorOf(coa)
+        return (if (p.isNotEmpty()) "$p " else "") + coa + (if (c.isNotEmpty()) " ${colorEmoji(c)}" else "")
+    }
+
+    private fun askProd(coa: String) {
+        val box = vbox().apply { setPadding(dp(16), dp(6), dp(16), 0) }
+        val eP = styleField(EditText(this).apply { setText(prodOf(coa)); hint = "제품명 (예: SHG, Fi3(0.T))"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS })
+        box.addView(label("$coa 제품명", 15f, Color.WHITE)); box.addView(eP)
+        val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (q in (listOf("SHG", "Fi3(0.T)") + bookings.map { prodOf(it.coa) }).filter { it.isNotEmpty() }.distinct().take(4))
+            quick.addView(btn(q, GREY_BTN) { eP.setText(q) }.apply { textSize = 13f }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
+        box.addView(quick)
+        var col = colorOf(coa)
+        box.addView(label("컬러", 15f, Color.WHITE).apply { setPadding(0, dp(10), 0, 0) })
+        val cbtns = HashMap<String, Button>()
+        fun paint() { for ((k, b) in cbtns) b.alpha = if (k == col) 1f else 0.45f }
+        val names = listOf("") + COLORS.keys.toList()
+        for (r in names.chunked(4)) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (n in r) {
+                val b = btn(if (n.isEmpty()) "없음" else n, COLORS[n] ?: GREY_BTN) { }
+                b.setOnClickListener { col = n; paint() }
+                b.textSize = 12f
+                if (n == "WHITE" || n == "YELLOW") b.setTextColor(Color.BLACK)
+                cbtns[n] = b
+                line.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
+            }
+            box.addView(line)
+        }
+        paint()
+        com.nakyung.a2dock.Dlg(this).setTitle("제품명 · 컬러").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("저장") { _, _ ->
+                val h = hdr.getOrPut(coa) { HashMap() }
+                val pv = eP.text.toString().trim()
+                if (pv.isEmpty()) h.remove("prod") else h["prod"] = pv
+                if (col.isEmpty()) h.remove("color") else h["color"] = col
+                saveState(); redraw()
+            }
+            .setNeutralButton("📷 통지 캡처로 전부 채우기") { _, _ -> pickNotice.launch("image/*") }
+            .setNegativeButton("취소", null).show()
+    }
+
+    /** "수출 아연 PACKING LIST 통지" 캡처에서 발신번호별 제품명·컬러 읽기 */
+    private fun readNotice(u: android.net.Uri) {
+        val img = try { InputImage.fromFilePath(this, u) } catch (e: Exception) { toast("사진을 열 수 없어요"); return }
+        toast("통지 읽는 중…")
+        recognizer.process(img).addOnSuccessListener { vt ->
+            // 줄(행) 단위로 모으기: 같은 높이에 있는 글자들
+            data class W(val t: String, val cy: Int, val h: Int, val x: Int)
+            val ws = ArrayList<W>()
+            for (b in vt.textBlocks) for (l in b.lines) for (e in l.elements) {
+                val r = e.boundingBox ?: continue
+                ws.add(W(e.text.trim(), r.centerY(), r.height(), r.left))
+            }
+            val prodRe = Regex("""^(SHG|SSHG|HG|CGG|PWG?|GOB|Fi\d.*|FI\d.*|F\d.*)$""", RegexOption.IGNORE_CASE)
+            var n = 0
+            val found = ArrayList<String>()
+            for (bk in bookings) {
+                val hits = ws.filter { it.t.filter { c -> c.isDigit() } == bk.coa && it.t.length <= bk.coa.length + 2 }
+                var prod = ""; var col = ""
+                for (hw in hits) {
+                    val row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h, 20) && it.x > hw.x }.sortedBy { it.x }
+                    if (prod.isEmpty()) prod = row.firstOrNull { prodRe.matches(it.t) }?.t ?: ""
+                    if (col.isEmpty()) col = row.firstOrNull { it.t.uppercase() in COLORS.keys }?.t?.uppercase() ?: ""
+                }
+                if (prod.isNotEmpty() || col.isNotEmpty()) {
+                    val h = hdr.getOrPut(bk.coa) { HashMap() }
+                    if (prod.isNotEmpty()) h["prod"] = prod.replace("FI", "Fi")
+                    if (col.isNotEmpty()) h["color"] = col
+                    n++; found.add(coaTitle(bk.coa))
+                }
+            }
+            saveState(); redraw()
+            com.nakyung.a2dock.Dlg(this).setTitle("통지 캡처")
+                .setMessage(if (n == 0) "발신번호를 못 찾았어요. 표 전체가 보이게 캡처해 주세요." else "${n}개 채웠어요\n\n" + found.joinToString("\n"))
+                .setPositiveButton("확인", null).show()
+        }.addOnFailureListener { toast("글자를 못 읽었어요") }
+    }
+
     /** 도크는 2·3·5·7번만 */
     private val DOCKS = listOf("2", "3", "5", "7")
 
@@ -641,7 +736,7 @@ class TallyActivity : ComponentActivity() {
             val ok = c > 0 && r != null && rc == c * per
             val cd = card(if (ok) TEAL else null)
             val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(label(b.coa + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+            top.addView(label(coaTitle(b.coa) + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             top.addView(chip(if (ok) "준비 완료" else "확인 필요", if (ok) TEAL else Color.rgb(180, 120, 20)))
             cd.addView(top)
             cd.addView(label("패킹리스트 ${b.items.size}개 · ${fmt(b.items.sumOf { it.gw })}kg", 14f, SUB))
@@ -664,6 +759,11 @@ class TallyActivity : ComponentActivity() {
             cd.addView(row(
                 label("📍 " + dockText(b.coa).ifEmpty { "도크 지정 안 함" }, 16f, if (dockOf(b.coa).isEmpty()) SUB else Color.WHITE, true).apply { gravity = Gravity.CENTER_VERTICAL },
                 btn("도크 지정") { askDock(b.coa) }.apply { minHeight = dp(42); textSize = 14f }
+            ))
+            cd.addView(row(
+                label("🏷 " + listOf(prodOf(b.coa), colorOf(b.coa)).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "제품명·컬러 없음" }, 16f,
+                    if (prodOf(b.coa).isEmpty() && colorOf(b.coa).isEmpty()) SUB else (COLORS[colorOf(b.coa)] ?: Color.WHITE).let { if (it == Color.rgb(60, 60, 60)) Color.WHITE else it }, true).apply { gravity = Gravity.CENTER_VERTICAL },
+                btn("제품·컬러") { askProd(b.coa) }.apply { minHeight = dp(42); textSize = 14f }
             ))
             cd.addView(label(b.plName, 11f, Color.rgb(110, 118, 134)))
             root.addView(cd)
@@ -1886,7 +1986,7 @@ class TallyActivity : ComponentActivity() {
         if (g == null) {
             tvHeader.text = "새 묶음 — 첫 화물 대기"
         } else {
-            tvHeader.text = "${groupLabel(g)}  (${g.bds.size}/$per)" + dockText(g.coa).let { if (it.isEmpty()) "" else "  📍$it" }
+            tvHeader.text = (prodOf(g.coa).let { if (it.isEmpty()) "" else "$it " }) + "${groupLabel(g)}${colorEmoji(colorOf(g.coa)).let { if (it.isEmpty()) "" else " $it" }}  (${g.bds.size}/$per)" + dockText(g.coa).let { if (it.isEmpty()) "" else "  📍$it" }
         }
         val b = g?.let { booking(it.coa) }
         for (k in 0 until per) {
@@ -1903,7 +2003,7 @@ class TallyActivity : ComponentActivity() {
             val c = cap(bk.coa)
             val full = groups.count { it.coa == bk.coa && it.bds.size >= per }
             val r = ranges[bk.coa]
-            "${bk.coa}${dockOf(bk.coa).let { if (it.isEmpty()) "" else "(${it}도크)" }}: 묶음 $full/${if (c > 0) c else "?"}  ·  스캔 ${scannedCount(bk.coa)}/${rangeCount(bk)}" +
+            "${coaTitle(bk.coa)}${dockOf(bk.coa).let { if (it.isEmpty()) "" else "(${it}도크)" }}: 묶음 $full/${if (c > 0) c else "?"}  ·  스캔 ${scannedCount(bk.coa)}/${rangeCount(bk)}" +
                     if (r != null) "  (#${r[0]}~#${r[1]})" else ""
         }
     }
@@ -2006,7 +2106,7 @@ class TallyActivity : ComponentActivity() {
             val issues = verify(b)
             val cd = card(if (issues.isEmpty()) TEAL else null)
             val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(label(b.coa + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+            top.addView(label(coaTitle(b.coa) + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             top.addView(chip("묶음 ${gs.size}/${cap(b.coa).takeIf { it > 0 } ?: "?"}", PRIMARY))
             cd.addView(top)
             exported[b.coa]?.let { cd.addView(chip("📤 엑셀 보냄 $it", Color.rgb(40, 120, 70))) }
