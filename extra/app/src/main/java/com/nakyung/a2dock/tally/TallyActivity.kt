@@ -487,6 +487,43 @@ class TallyActivity : ComponentActivity() {
     }
     private fun groupLabel(g: Group): String = "${g.coa}-${gNo(g.coa, groups.filter { it.coa == g.coa }.indexOf(g))}묶음"
 
+    /** 발신번호마다 도크 위치 (예: "2", "2,7") — 지정 안 해도 됨 */
+    private fun dockOf(coa: String): String = hdr[coa]?.get("dock") ?: ""
+    private fun dockText(coa: String): String = dockOf(coa).let { d -> if (d.isEmpty()) "" else d.split(',').joinToString(" · ") { "${it.trim()}번 도크" } }
+
+    private fun askDock(coa: String) {
+        val cur = dockOf(coa).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+        val grid = vbox().apply { setPadding(dp(16), dp(6), dp(16), 0) }
+        grid.addView(label("$coa 화물이 있는 도크를 눌러요 (여러 개 가능)", 15f, Color.WHITE))
+        val btns = HashMap<String, Button>()
+        fun paint() { for ((k, b) in btns) b.background = round(if (k in cur) TEAL else GREY_BTN, 12) }
+        for (r in 0 until 3) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (c in 1..4) {
+                val n = (r * 4 + c).toString()
+                val b = btn(n, GREY_BTN) { }
+                b.setOnClickListener { if (!cur.add(n)) cur.remove(n); paint() }
+                b.textSize = 20f
+                btns[n] = b
+                line.addView(b, LinearLayout.LayoutParams(0, dp(52), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
+            }
+            grid.addView(line)
+        }
+        val e = styleField(EditText(this).apply { hint = "다른 번호 직접 (예: 15)"; inputType = InputType.TYPE_CLASS_NUMBER })
+        grid.addView(e)
+        paint()
+        com.nakyung.a2dock.Dlg(this).setTitle("도크 위치").setView(grid)
+            .setPositiveButton("저장") { _, _ ->
+                e.text.toString().trim().takeIf { it.isNotEmpty() }?.let { cur.add(it) }
+                val v = cur.sortedBy { it.toIntOrNull() ?: 999 }.joinToString(",")
+                val h = hdr.getOrPut(coa) { HashMap() }
+                if (v.isEmpty()) h.remove("dock") else h["dock"] = v
+                saveState(); redraw()
+            }
+            .setNeutralButton("지정 안 함") { _, _ -> hdr[coa]?.remove("dock"); saveState(); redraw() }
+            .setNegativeButton("취소", null).show()
+    }
+
     private fun askGStart(coa: String) {
         val c = cap(coa).takeIf { it > 0 } ?: groups.count { it.coa == coa }.coerceAtLeast(1)
         // 다른 발신번호 다음 번호를 기본으로 추천
@@ -517,16 +554,13 @@ class TallyActivity : ComponentActivity() {
         val box = vbox().apply {
             setPadding(dp(20), dp(6), dp(20), 0)
             addView(label("$coa 몇 번 묶음부터 시작할까요?", 15f, Color.WHITE)); addView(e); addView(info)
-            addView(label("또는 번호를 직접 골라요 (쉼표로)", 15f, Color.WHITE).apply { setPadding(0, dp(14), 0, 0) }); addView(eN)
-            addView(label("직접 고른 번호를 다 쓰면 그다음 번호부터 이어서 매겨요", 12f, SUB))
         }
         com.nakyung.a2dock.Dlg(this).setTitle("묶음 번호 지정").setView(box)
             .setPositiveButton("저장") { _, _ ->
                 val st = e.text.toString().toIntOrNull()?.takeIf { it > 0 } ?: 1
                 val h = hdr.getOrPut(coa) { HashMap() }
                 h["gstart"] = st.toString()
-                val nl = eN.text.toString().split(',', ' ', '.').mapNotNull { it.trim().toIntOrNull()?.takeIf { n -> n > 0 } }.distinct()
-                if (nl.isEmpty()) h.remove("gnums") else h["gnums"] = nl.joinToString(",")
+                h.remove("gnums")
                 saveState(); redraw()
             }
             .setNeutralButton("이어서 ($next~)") { _, _ ->
@@ -589,7 +623,7 @@ class TallyActivity : ComponentActivity() {
             val ok = c > 0 && r != null && rc == c * per
             val cd = card(if (ok) TEAL else null)
             val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(label(b.coa, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+            top.addView(label(b.coa + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             top.addView(chip(if (ok) "준비 완료" else "확인 필요", if (ok) TEAL else Color.rgb(180, 120, 20)))
             cd.addView(top)
             cd.addView(label("패킹리스트 ${b.items.size}개 · ${fmt(b.items.sumOf { it.gw })}kg", 14f, SUB))
@@ -608,6 +642,10 @@ class TallyActivity : ComponentActivity() {
             cd.addView(row(
                 label("🔢 묶음 번호 ${gNoText(b.coa, gc0)}", 16f, Color.WHITE, true).apply { gravity = Gravity.CENTER_VERTICAL },
                 btn("번호 지정") { askGStart(b.coa) }.apply { minHeight = dp(42); textSize = 14f }
+            ))
+            cd.addView(row(
+                label("📍 " + dockText(b.coa).ifEmpty { "도크 지정 안 함" }, 16f, if (dockOf(b.coa).isEmpty()) SUB else Color.WHITE, true).apply { gravity = Gravity.CENTER_VERTICAL },
+                btn("도크 지정") { askDock(b.coa) }.apply { minHeight = dp(42); textSize = 14f }
             ))
             cd.addView(label(b.plName, 11f, Color.rgb(110, 118, 134)))
             root.addView(cd)
@@ -1830,7 +1868,7 @@ class TallyActivity : ComponentActivity() {
         if (g == null) {
             tvHeader.text = "새 묶음 — 첫 화물 대기"
         } else {
-            tvHeader.text = "${groupLabel(g)}  (${g.bds.size}/$per)"
+            tvHeader.text = "${groupLabel(g)}  (${g.bds.size}/$per)" + dockText(g.coa).let { if (it.isEmpty()) "" else "  📍$it" }
         }
         val b = g?.let { booking(it.coa) }
         for (k in 0 until per) {
@@ -1847,7 +1885,7 @@ class TallyActivity : ComponentActivity() {
             val c = cap(bk.coa)
             val full = groups.count { it.coa == bk.coa && it.bds.size >= per }
             val r = ranges[bk.coa]
-            "${bk.coa}: 묶음 $full/${if (c > 0) c else "?"}  ·  스캔 ${scannedCount(bk.coa)}/${rangeCount(bk)}" +
+            "${bk.coa}${dockOf(bk.coa).let { if (it.isEmpty()) "" else "(${it}도크)" }}: 묶음 $full/${if (c > 0) c else "?"}  ·  스캔 ${scannedCount(bk.coa)}/${rangeCount(bk)}" +
                     if (r != null) "  (#${r[0]}~#${r[1]})" else ""
         }
     }
@@ -1948,7 +1986,7 @@ class TallyActivity : ComponentActivity() {
             val issues = verify(b)
             val cd = card(if (issues.isEmpty()) TEAL else null)
             val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(label(b.coa, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+            top.addView(label(b.coa + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             top.addView(chip("묶음 ${gs.size}/${cap(b.coa).takeIf { it > 0 } ?: "?"}", PRIMARY))
             cd.addView(top)
             exported[b.coa]?.let { cd.addView(chip("📤 엑셀 보냄 $it", Color.rgb(40, 120, 70))) }
