@@ -1727,27 +1727,76 @@ class TallyActivity : ComponentActivity() {
         refreshScanUi()
     }
 
+    /** 번호입력: LOT 끝 번호 + 중량으로 패킹리스트에서 찾기 (중량 비우면 예전처럼 #번호) */
     private fun manualInput() {
-        val e = EditText(this).apply { hint = "번호 (여러 발신번호면: 81591 307)"; inputType = InputType.TYPE_CLASS_TEXT }
-        com.nakyung.a2dock.Dlg(this).setTitle("번호 직접 입력").setView(e)
-            .setPositiveButton("추가") { _, _ ->
-                val nums = Regex("""\d+""").findAll(e.text.toString()).map { it.value }.toList()
-                var b: Booking? = null
-                var bd: Int? = null
-                if (nums.size >= 2) { b = booking(nums[0]); bd = nums[1].toIntOrNull() }
-                else if (nums.size == 1) {
-                    bd = nums[0].toIntOrNull()
-                    b = currentGroup()?.let { booking(it.coa) } ?: bookings.singleOrNull()
-                }
-                val item = if (b != null && bd != null) b.byBd[bd] else null
-                when {
-                    b == null -> toast("발신번호와 번호를 같이 입력하세요 (예: 81591 307)")
-                    item == null -> toast("${b.coa} 패킹리스트에 없는 번호")
-                    !inRange(b.coa, item.bd) -> toast("범위 밖 번호")
-                    else -> assign(b, item)
-                }
+        val eLot = EditText(this).apply { hint = "LOT 끝 번호 (예: 40)"; inputType = InputType.TYPE_CLASS_NUMBER; textSize = 20f }
+        val eW = EditText(this).apply { hint = "중량 kg (예: 1014)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; textSize = 20f }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
+            addView(eLot); addView(eW)
+            addView(label("중량을 비우면 #번호로 넣어요 (여러 발신번호면: 81591 307)", 12f, Color.rgb(150, 160, 175)))
+        }
+        com.nakyung.a2dock.Dlg(this).setTitle("번호 직접 입력").setView(box)
+            .setPositiveButton("찾기") { _, _ ->
+                val w = eW.text.toString().trim().toDoubleOrNull()?.let { kotlin.math.floor(it).toInt() }
+                if (w == null) manualByBd(eLot.text.toString()) else manualByLot(eLot.text.toString().filter { it.isDigit() }, w)
             }
             .setNegativeButton("취소", null).show()
+        eLot.requestFocus()
+    }
+
+    private fun manualByBd(txt: String) {
+        val nums = Regex("""\d+""").findAll(txt).map { it.value }.toList()
+        var b: Booking? = null
+        var bd: Int? = null
+        if (nums.size >= 2) { b = booking(nums[0]); bd = nums[1].toIntOrNull() }
+        else if (nums.size == 1) {
+            bd = nums[0].toIntOrNull()
+            b = currentGroup()?.let { booking(it.coa) } ?: bookings.singleOrNull()
+        }
+        val item = if (b != null && bd != null) b.byBd[bd] else null
+        when {
+            b == null -> toast("발신번호와 번호를 같이 입력하세요 (예: 81591 307)")
+            item == null -> toast("${b.coa} 패킹리스트에 없는 번호")
+            !inRange(b.coa, item.bd) -> toast("범위 밖 번호")
+            else -> assign(b, item)
+        }
+    }
+
+    private fun manualByLot(tail: String, w: Int) {
+        if (tail.isEmpty()) { toast("LOT 끝 번호를 입력하세요"); return }
+        fun lotTailOk(it: Item): Boolean {
+            val digits = it.lot.takeLastWhile { c -> c.isDigit() }
+            return if (tail.length <= 4) digits.takeLast(4).toIntOrNull() == tail.toInt() else digits.endsWith(tail)
+        }
+        fun wOk(it: Item) = (it.kg > 0 && it.kg == w) || (it.gw > 0 && kotlin.math.floor(it.gw).toInt() == w)
+        val cur = currentGroup()?.let { booking(it.coa) }
+        val pool = if (cur != null) listOf(cur) else bookings
+        val hits = pool.flatMap { b -> b.items.filter { lotTailOk(it) && wOk(it) }.map { b to it } }
+        if (hits.isEmpty()) {
+            val other = bookings.filter { it !in pool }.flatMap { b -> b.items.filter { lotTailOk(it) && wOk(it) }.map { b to it } }
+            toast(if (other.isNotEmpty()) "이 발신번호엔 없어요 · ${other.joinToString { "${it.first.coa} #${it.second.bd}" }}에 있어요"
+                  else "LOT …$tail · ${w}kg 인 화물이 패킹리스트에 없어요")
+            return
+        }
+        fun go(b: Booking, it: Item) {
+            when {
+                history.contains("${b.coa}:${it.bd}") -> toast("#${it.bd} 이미 스캔됨")
+                !inRange(b.coa, it.bd) -> toast("#${it.bd} 범위 밖 번호")
+                else -> assign(b, it)
+            }
+        }
+        fun desc(b: Booking, it: Item) = "${b.coa} #${it.bd} · LOT …${it.core.takeLast(7)} · N/W ${it.kg} / G/W ${fmt(it.gw)}kg" +
+            if (history.contains("${b.coa}:${it.bd}")) " (이미 스캔)" else ""
+        if (hits.size == 1) {
+            val (b, it) = hits[0]
+            com.nakyung.a2dock.Dlg(this).setTitle("이 화물 넣을까요?").setMessage(desc(b, it))
+                .setPositiveButton("넣기") { _, _ -> go(b, it) }.setNegativeButton("취소", null).show()
+        } else {
+            com.nakyung.a2dock.Dlg(this).setTitle("${hits.size}개가 맞아요 — 고르세요")
+                .setItems(hits.map { (b, it) -> desc(b, it) }.toTypedArray()) { _, k -> go(hits[k].first, hits[k].second) }
+                .setNegativeButton("취소", null).show()
+        }
     }
 
     private fun refreshScanUi() {
