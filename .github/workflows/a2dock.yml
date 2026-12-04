@@ -3141,7 +3141,7 @@ jobs:
                   val w = media.width; val h = media.height
                   if (w * h <= 2_400_000) return null
                   val port = rot == 90 || rot == 270   // 세로 화면: 화면 가로 = 센서 세로
-        val cw = (minOf(w, if (port) 1200 else 1800) / 2) * 2; val ch = (minOf(h, if (port) 1800 else 1200) / 2) * 2
+                  val cw = (minOf(w, if (port) 1200 else 1800) / 2) * 2; val ch = (minOf(h, if (port) 1800 else 1200) / 2) * 2
                   val x0 = ((w - cw) / 2) and 1.inv(); val y0 = ((h - ch) / 2) and 1.inv()
                   val yp = media.planes[0]; val buf = yp.buffer; val rs = yp.rowStride; val ps = yp.pixelStride
                   val out = ByteArray(cw * ch * 3 / 2)
