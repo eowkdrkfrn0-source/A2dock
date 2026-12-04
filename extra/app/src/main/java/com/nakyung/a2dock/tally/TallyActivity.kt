@@ -491,30 +491,27 @@ class TallyActivity : ComponentActivity() {
     private fun dockOf(coa: String): String = hdr[coa]?.get("dock") ?: ""
     private fun dockText(coa: String): String = dockOf(coa).let { d -> if (d.isEmpty()) "" else d.split(',').joinToString(" · ") { "${it.trim()}번 도크" } }
 
+    /** 도크는 2·3·5·7번만 */
+    private val DOCKS = listOf("2", "3", "5", "7")
+
     private fun askDock(coa: String) {
         val cur = dockOf(coa).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
         val grid = vbox().apply { setPadding(dp(16), dp(6), dp(16), 0) }
         grid.addView(label("$coa 화물이 있는 도크를 눌러요 (여러 개 가능)", 15f, Color.WHITE))
         val btns = HashMap<String, Button>()
         fun paint() { for ((k, b) in btns) b.background = round(if (k in cur) TEAL else GREY_BTN, 12) }
-        for (r in 0 until 3) {
-            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (c in 1..4) {
-                val n = (r * 4 + c).toString()
-                val b = btn(n, GREY_BTN) { }
-                b.setOnClickListener { if (!cur.add(n)) cur.remove(n); paint() }
-                b.textSize = 20f
-                btns[n] = b
-                line.addView(b, LinearLayout.LayoutParams(0, dp(52), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-            }
-            grid.addView(line)
+        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (n in DOCKS) {
+            val b = btn("${n}번", GREY_BTN) { }
+            b.setOnClickListener { if (!cur.add(n)) cur.remove(n); paint() }
+            b.textSize = 20f
+            btns[n] = b
+            line.addView(b, LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(3), dp(6), dp(3), dp(3)) })
         }
-        val e = styleField(EditText(this).apply { hint = "다른 번호 직접 (예: 15)"; inputType = InputType.TYPE_CLASS_NUMBER })
-        grid.addView(e)
+        grid.addView(line)
         paint()
         com.nakyung.a2dock.Dlg(this).setTitle("도크 위치").setView(grid)
             .setPositiveButton("저장") { _, _ ->
-                e.text.toString().trim().takeIf { it.isNotEmpty() }?.let { cur.add(it) }
                 val v = cur.sortedBy { it.toIntOrNull() ?: 999 }.joinToString(",")
                 val h = hdr.getOrPut(coa) { HashMap() }
                 if (v.isEmpty()) h.remove("dock") else h["dock"] = v
@@ -522,6 +519,25 @@ class TallyActivity : ComponentActivity() {
             }
             .setNeutralButton("지정 안 함") { _, _ -> hdr[coa]?.remove("dock"); saveState(); redraw() }
             .setNegativeButton("취소", null).show()
+    }
+
+    /** 도크별 보기 ("" = 전체) — 이 폰에만 기억 */
+    private var dockFilter: String
+        get() = getSharedPreferences("tally_ui", MODE_PRIVATE).getString("dockFilter", "") ?: ""
+        set(v) { getSharedPreferences("tally_ui", MODE_PRIVATE).edit().putString("dockFilter", v).apply() }
+    private fun dockVisible(b: Booking): Boolean { val f = dockFilter; return f.isEmpty() || f in dockOf(b.coa).split(',').map { it.trim() } }
+
+    /** 맨 위 도크 탭: 전체 · 2번 · 3번 · 5번 · 7번 */
+    private fun dockTabs(onPick: () -> Unit): View {
+        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val f = dockFilter
+        for (n in listOf("") + DOCKS) {
+            val cnt = if (n.isEmpty()) bookings.size else bookings.count { n in dockOf(it.coa).split(',').map { x -> x.trim() } }
+            val b = btn((if (n.isEmpty()) "전체" else "${n}번") + " $cnt", if (f == n) TEAL else GREY_BTN) { dockFilter = n; onPick() }
+            b.textSize = 15f
+            line.addView(b, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(2), 0, dp(2), dp(6)) })
+        }
+        return line
     }
 
     private fun askGStart(coa: String) {
@@ -616,7 +632,9 @@ class TallyActivity : ComponentActivity() {
             addView(label("아직 패킹리스트가 없습니다.", 16f, Color.WHITE, true))
             addView(label("최근 파일에서 고르거나, 카톡에서 공유 → 탈리로 보내세요.", 14f, SUB))
         })
+        if (bookings.isNotEmpty()) root.addView(dockTabs { showSetup() })
         for (b in bookings) {
+            if (!dockVisible(b)) continue
             val c = cap(b.coa)
             val rc = rangeCount(b)
             val r = ranges[b.coa]
@@ -1881,7 +1899,7 @@ class TallyActivity : ComponentActivity() {
             slot.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
             slotsBox.addView(slot)
         }
-        tvProg.text = bookings.joinToString("\n") { bk ->
+        tvProg.text = (bookings.filter { dockVisible(it) }.ifEmpty { bookings }).joinToString("\n") { bk ->
             val c = cap(bk.coa)
             val full = groups.count { it.coa == bk.coa && it.bds.size >= per }
             val r = ranges[bk.coa]
@@ -1980,8 +1998,10 @@ class TallyActivity : ComponentActivity() {
             "묶음 ${groups.size}개 · 컨 미지정 ${unassigned}개 · 중복 " + (if (dupCount() == 0) "없음" else "${dupCount()}건")))
         root.addView(btn("📄  전체 발신번호 엑셀 만들기", TEAL) { exportChecked(bookings.filter { b -> groups.any { it.coa == b.coa } }.map { it.coa }) })
         root.addView(row(btn("▶ 스캔 계속", PRIMARY) { showScan(testMode) }, btn("⚙ 설정") { showSetup() }))
+        root.addView(dockTabs { showResult() })
 
         for (b in bookings) {
+            if (!dockVisible(b)) continue
             val gs = groups.filter { it.coa == b.coa }
             val issues = verify(b)
             val cd = card(if (issues.isEmpty()) TEAL else null)
