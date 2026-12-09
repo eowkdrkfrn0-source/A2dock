@@ -2351,7 +2351,7 @@ jobs:
               private val outRows = mutableListOf<OutRow>()
               private val outPicked = HashSet<Long>()
 
-              class OutRow(var lot: String, var ids: List<Long>)
+              class OutRow(var lot: String, var ids: List<Long>, var ord: Int = Int.MAX_VALUE)
 
               // ---------- 색 ----------
               private val BG = Color.rgb(16, 18, 23)
@@ -2508,6 +2508,7 @@ jobs:
                   val labels = ArrayList<Parsed>()
                   var nTable = 0; var nLabel = 0; var nCargo = 0; var nGates = 0
                   val cargoTexts = ArrayList<String>()
+                  val tableLines = ArrayList<Pair<String, Int>>()
                   val notices = ArrayList<String>()
                   // 재고 LOT (글자만, 긴 것부터) — 사진 글자에서 찾기용
                   val stockLotsFlat = stock().map { Labels.loose(it.lot) to it.lot }.distinctBy { it.first }.sortedByDescending { it.first.length }
@@ -2519,7 +2520,7 @@ jobs:
                           if (notices.size == uris.size) return
                       }
                       val v = verifyLabels(labels)
-                      if (nTable > 0) applyOut(tableRows, tableText.toString()) else showHome()
+                      if (nTable > 0) applyOut(tableRows, tableText.toString(), tableLines) else showHome()
                       val msg = StringBuilder("사진 ${uris.size}장")
                       if (nLabel > 0) msg.append("\n\n📷 라벨 ${nLabel}장 · LOT ${v[0] + v[1] + v[2]}개\n   ✅ 재고와 같음 ${v[0]}\n   ⚠ LOT 다름 ${v[1]}\n   ❓ 재고에 없음 ${v[2]}")
                       if (nGates > 0) msg.append("\n\n⚠ Gates QR 안 읽힘 ${nGates}장 (QR이 보이게 다시 찍어 주세요)")
@@ -2559,7 +2560,7 @@ jobs:
                                   next(i + 1); return@addOnCompleteListener
                               }
                               when {
-                                  bc.isEmpty() && rows.map { it.lot }.distinct().size >= 5 -> { nTable++; tableRows.addAll(rows); tableText.append(t?.text ?: "").append('\n') }
+                                  bc.isEmpty() && rows.map { it.lot }.distinct().size >= 5 -> { nTable++; tableRows.addAll(rows); tableText.append(t?.text ?: "").append('\n'); t?.let { tableLines.addAll(Labels.lineYs(it, nTable)) } }
                                   bc.isNotEmpty() -> { nLabel++; labels.addAll(bc) }
                                   else -> {
                                       val p = t?.let { Labels.fromText(it.text) }
@@ -4039,10 +4040,17 @@ jobs:
                       content.addView(label("출고 목록이 없어요", 14f, DIM).apply { gravity = Gravity.CENTER; setPadding(0, dp(20), 0, 0) })
                   } else {
                       val all = outRows.flatMap { it.ids }.distinct()
-                      val list = items.filter { it.id in all && it.loc.isNotEmpty() }.sortedBy { locSortKey(it.loc) }
-                      val miss = outRows.filter { r -> r.ids.none { id -> items.any { it.id == id && it.loc.isNotEmpty() } } }
+                      val capOrder = getSharedPreferences("rack_ui", MODE_PRIVATE).getString("outOrder", "loc") == "cap"
+                      fun ordOfItem(id: Long) = outRows.filter { id in it.ids }.minOfOrNull { it.ord } ?: Int.MAX_VALUE
+                      val list0 = items.filter { it.id in all && it.loc.isNotEmpty() }.sortedBy { locSortKey(it.loc) }
+                      val list = if (capOrder) list0.sortedBy { ordOfItem(it.id) } else list0
+                      val miss = outRows.filter { r -> r.ids.none { id -> items.any { it.id == id && it.loc.isNotEmpty() } } }.let { m -> if (capOrder) m.sortedBy { it.ord } else m }
+                      content.addView(row(
+                          btn(if (!capOrder) "✔ 📍 위치순" else "📍 위치순", if (!capOrder) BLUE else GREY) { getSharedPreferences("rack_ui", MODE_PRIVATE).edit().putString("outOrder", "loc").apply(); showOut() },
+                          btn(if (capOrder) "✔ 📋 캡처순" else "📋 캡처순", if (capOrder) BLUE else GREY) { getSharedPreferences("rack_ui", MODE_PRIVATE).edit().putString("outOrder", "cap").apply(); showOut() }
+                      ))
                       content.addView(label("${outRows.size}건 읽음 · 재고 매칭 ${list.size} · 없음 ${miss.size} · 완료 ${list.count { it.id in outPicked }}", 14f, SUB, true))
-                      content.addView(label("순서: B1 → B36 → A23 → A34 → 평치 · 뺀 건 눌러서 체크", 12f, SUB))
+                      content.addView(label(if (capOrder) "순서: 캡처 표 위에서 아래로 · 뺀 건 눌러서 체크" else "순서: B1 → B36 → A23 → A34 → 평치 · 뺀 건 눌러서 체크", 12f, SUB))
                       val nextId = list.firstOrNull { x -> x.id !in outPicked }?.id
                       for ((i, it) in list.withIndex()) {
                           val done = it.id in outPicked
@@ -4111,17 +4119,18 @@ jobs:
                   val dlg = Dlg(this).setTitle("글자 읽는 중").setMessage("0 / ${uris.size}").setCancelable(false).show()
                   val found = ArrayList<RRef>()
                   val texts = StringBuilder()
+                  val lineYs = ArrayList<Pair<String, Int>>()
                   fun next(i: Int) {
                       if (i >= uris.size) {
                           dlg.dismiss()
-                          if (purpose == "out") applyOut(found, texts.toString()) else applyRefs(found)
+                          if (purpose == "out") applyOut(found, texts.toString(), lineYs) else applyRefs(found)
                           return
                       }
                       dlg.setMessage("${i + 1} / ${uris.size}")
                       try {
                           val img = Labels.bigImage(this, uris[i])
                           textRec.process(img)
-                              .addOnSuccessListener { t -> found.addAll(Labels.rows(t)); texts.append(t.text).append('\n') }
+                              .addOnSuccessListener { t -> found.addAll(Labels.rows(t)); texts.append(t.text).append('\n'); lineYs.addAll(Labels.lineYs(t, i + 1)) }
                               .addOnFailureListener { e -> toast("읽기 실패: ${e.message}") }
                               .addOnCompleteListener { next(i + 1) }
                       } catch (e: Exception) { toast("이미지 열기 실패: ${e.message}"); next(i + 1) }
@@ -4129,7 +4138,7 @@ jobs:
                   next(0)
               }
 
-              private fun applyOut(rows: List<RRef>, text: String) {
+              private fun applyOut(rows: List<RRef>, text: String, lineYs: List<Pair<String, Int>> = emptyList()) {
                   getSharedPreferences("rack_ui", MODE_PRIVATE).edit().putString("lastOutText", text.take(20000)).apply()
                   val lots = LinkedHashSet<String>()
                   rows.forEach { lots.add(it.lot) }
@@ -4172,9 +4181,12 @@ jobs:
                       for ((w, v) in byWin) if (v.size == 1) { val l = v.first(); if (!lots.contains(l) && byWin.values.count { it.contains(l) } == 1) { lots.add(l); near.add(l) } }
                   }
                   var added = 0
+                  // 캡처 순서 (캡처 안 위→아래, 여러 장이면 장 순서). 전에 있던 목록 뒤에 이어 붙임
+                  val base = (outRows.map { it.ord }.filter { it != Int.MAX_VALUE }.maxOrNull() ?: -1) + 1
                   for (l in lots) {
-                      if (outRows.any { it.lot == l }) continue
-                      outRows.add(OutRow(l, matchLot(l))); added++
+                      val y = Labels.ordOf(l, lineYs)
+                      outRows.firstOrNull { it.lot == l }?.let { r -> if (r.ord == Int.MAX_VALUE && y != Int.MAX_VALUE) r.ord = base + y; continue }
+                      outRows.add(OutRow(l, matchLot(l), if (y == Int.MAX_VALUE) Int.MAX_VALUE else base + y)); added++
                   }
                   // 출고 캡처에 B/L 이 있고 재고에 B/L 이 비었으면 채움
                   var blFill = 0
@@ -4733,7 +4745,7 @@ jobs:
                       o.put("photoOnly", JSONObject().apply { for ((k, v) in photoOnly) put(k, v) })
                       // 끊긴 곳에서 이어하기
                       o.put("rscr", screen); o.put("rscrT", System.currentTimeMillis()); o.put("smode", scanMode); o.put("curId", curId)
-                      o.put("outRows", JSONArray().apply { outRows.forEach { r -> put(JSONObject().put("lot", r.lot).put("ids", JSONArray(r.ids))) } })
+                      o.put("outRows", JSONArray().apply { outRows.forEach { r -> put(JSONObject().put("lot", r.lot).put("ids", JSONArray(r.ids)).put("ord", r.ord)) } })
                       o.put("outPicked", JSONArray(outPicked.toList()))
                       o.put("moveSel", JSONArray(moveSel.toList()))
                       o.put("movedDone", JSONArray().apply { movedDone.forEach { (id, l) -> put(JSONObject().put("id", id).put("loc", l)) } })
@@ -4766,7 +4778,7 @@ jobs:
                           syncedHistN = o.optLong("sHist")
                           o.optJSONObject("photoOnly")?.let { j -> for (k in j.keys()) photoOnly[k] = j.optString(k) }
                           rScr = o.optString("rscr"); rScrT = o.optLong("rscrT"); scanMode = o.optString("smode", "in"); curId = o.optLong("curId")
-                          o.optJSONArray("outRows")?.let { a -> for (k in 0 until a.length()) { val j = a.getJSONObject(k); val ids = j.optJSONArray("ids"); outRows.add(OutRow(j.optString("lot"), if (ids == null) emptyList() else (0 until ids.length()).map { ids.getLong(it) })) } }
+                          o.optJSONArray("outRows")?.let { a -> for (k in 0 until a.length()) { val j = a.getJSONObject(k); val ids = j.optJSONArray("ids"); outRows.add(OutRow(j.optString("lot"), if (ids == null) emptyList() else (0 until ids.length()).map { ids.getLong(it) }, j.optInt("ord", Int.MAX_VALUE))) } }
                           o.optJSONArray("outPicked")?.let { a -> for (k in 0 until a.length()) outPicked.add(a.getLong(k)) }
                           o.optJSONArray("moveSel")?.let { a -> for (k in 0 until a.length()) moveSel.add(a.getLong(k)) }
                           o.optJSONArray("movedDone")?.let { a -> for (k in 0 until a.length()) { val j = a.getJSONObject(k); movedDone.add(j.optLong("id") to j.optString("loc")) } }
@@ -5103,6 +5115,32 @@ jobs:
                       }
                   } catch (e: Throwable) { }
                   return com.google.mlkit.vision.common.InputImage.fromFilePath(c, u)
+              }
+
+              /** 줄마다 (느슨한 글자, 순서값) — 캡처순 정렬용 */
+              fun lineYs(t: com.google.mlkit.vision.text.Text, img: Int): List<Pair<String, Int>> =
+                  t.textBlocks.flatMap { it.lines }.mapNotNull { l -> l.boundingBox?.let { b -> loose(stripBl(norm(l.text))) to (img * 100000 + b.centerY()) } }
+
+              /** LOT가 캡처 어느 줄(위→아래)에 있었는지 */
+              fun ordOf(lot: String, ls: List<Pair<String, Int>>): Int {
+                  if (ls.isEmpty()) return Int.MAX_VALUE
+                  Regex("(\\d{10})-(\\d{3})").matchEntire(lot)?.let { m ->
+                      val box = "XN0" + m.groupValues[2]
+                      ls.filter { it.first.contains(m.groupValues[1]) && it.first.contains(box) }.minOfOrNull { it.second }?.let { return it }
+                      ls.filter { it.first.contains(box) }.minOfOrNull { it.second }?.let { return it }
+                  }
+                  val k = loose(lot)
+                  ls.filter { it.first.contains(k) }.minOfOrNull { it.second }?.let { return it }
+                  var best = Int.MAX_VALUE
+                  for ((s0, y) in ls) {
+                      if (s0.length < k.length || y >= best) continue
+                      for (i in 0..s0.length - k.length) {
+                          var d = 0
+                          for (j in k.indices) if (s0[i + j] != k[j]) { d++; if (d > 1) break }
+                          if (d <= 1) { best = y; break }
+                      }
+                  }
+                  return best
               }
 
               /** B/L 번호 안 숫자는 LOT로 안 봄 (EGLV0516… 의 5를 S로 읽는 경우) */
