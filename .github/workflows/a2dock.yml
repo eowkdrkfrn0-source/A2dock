@@ -4185,7 +4185,8 @@ jobs:
                   val base = (outRows.map { it.ord }.filter { it != Int.MAX_VALUE }.maxOrNull() ?: -1) + 1
                   for (l in lots) {
                       val y = Labels.ordOf(l, lineYs)
-                      outRows.firstOrNull { it.lot == l }?.let { r -> if (r.ord == Int.MAX_VALUE && y != Int.MAX_VALUE) r.ord = base + y; continue }
+                      val ex = outRows.firstOrNull { it.lot == l }
+                      if (ex != null) { if (ex.ord == Int.MAX_VALUE && y != Int.MAX_VALUE) ex.ord = base + y; continue }
                       outRows.add(OutRow(l, matchLot(l), if (y == Int.MAX_VALUE) Int.MAX_VALUE else base + y)); added++
                   }
                   // 출고 캡처에 B/L 이 있고 재고에 B/L 이 비었으면 채움
