@@ -4188,18 +4188,17 @@ jobs:
                       for (s in stock()) {
                           val k = Labels.loose(s.lot)
                           if (k.length < 8 || found.contains(k) || wl.length < k.length) continue
-                          for (i in 0..wl.length - k.length) {
-                              var d = 0
-                              for (j in k.indices) if (wl[i + j] != k[j]) { d++; if (d > 1) break }
-                              if (d != 1) continue
-                              val w = wl.substring(i, i + k.length)
+                          for (len in k.length - 1..k.length + 1) for (i in 0..wl.length - len) {
+                              if (i < 0 || len > wl.length) break
+                              val w = wl.substring(i, i + len)
+                              if (w == k || !Labels.within1(w, k)) continue
                               if (found.any { f -> f.contains(w) || w.contains(f) }) continue
                               byWin.getOrPut(w) { HashSet() }.add(s.lot.uppercase())
                           }
                       }
                       val cnt = HashMap<String, Int>()
                       byWin.values.forEach { v -> v.forEach { l -> cnt[l] = (cnt[l] ?: 0) + 1 } }
-                      for ((w, v) in byWin) if (v.size == 1) { val l = v.first(); if (!lots.contains(l) && byWin.values.count { it.contains(l) } == 1) { lots.add(l); near.add(l) } }
+                      for (l in byWin.values.flatten().toSet()) if (!lots.contains(l) && byWin.values.filter { it.contains(l) }.all { it.size == 1 }) { lots.add(l); near.add(l) }
                   }
                   var added = 0
                   // 캡처 순서 (캡처 안 위→아래, 여러 장이면 장 순서). 전에 있던 목록 뒤에 이어 붙임
@@ -5115,16 +5114,26 @@ jobs:
               fun norm(s: String): String = s.uppercase().replace(" ", "").replace("\n", "")
               /** 헷갈리는 글자를 같게 (O·Q·D→0, I·L→1, Z→2, B→8) — 재고 LOT 대조용 */
               fun looseCh(c: Char): Char = when (c) { 'O', 'Q', 'D' -> '0'; 'I', 'L' -> '1'; 'Z' -> '2'; 'B' -> '8'; 'S' -> '5'; 'G' -> '6'; else -> c }
+              /** 한 글자 바뀜·더 있음·빠짐까지 같다고 봄 */
+              fun within1(a: String, b: String): Boolean {
+                  if (abs(a.length - b.length) > 1) return false
+                  if (a.length == b.length) { var d = 0; for (i in a.indices) if (a[i] != b[i]) { d++; if (d > 1) return false }; return true }
+                  val (lo, sh) = if (a.length > b.length) a to b else b to a
+                  var i = 0; var j = 0; var skip = false
+                  while (i < lo.length && j < sh.length) {
+                      if (lo[i] == sh[j]) { i++; j++ } else { if (skip) return false; skip = true; i++ }
+                  }
+                  return true
+              }
               /** 정확히 같은 게 없을 때: 한 글자만 다른 재고 LOT (후보가 딱 하나일 때만) */
               fun fuzzyOne(flat: String, keys: List<Pair<String, String>>): String? {
                   val hit = HashSet<String>()
                   for ((k, lot) in keys) {
                       if (k.length < 8 || flat.length < k.length) continue
                       var ok = false
-                      for (i in 0..flat.length - k.length) {
-                          var d = 0
-                          for (j in k.indices) if (flat[i + j] != k[j]) { d++; if (d > 1) break }
-                          if (d <= 1) { ok = true; break }
+                      loop@ for (len in k.length - 1..k.length + 1) {
+                          if (flat.length < len) continue
+                          for (i in 0..flat.length - len) if (within1(flat.substring(i, i + len), k)) { ok = true; break@loop }
                       }
                       if (ok) { hit.add(lot); if (hit.size > 1) return null }
                   }
@@ -5199,10 +5208,9 @@ jobs:
                   var best = Int.MAX_VALUE
                   for ((s0, y) in ls) {
                       if (s0.length < k.length || y >= best) continue
-                      for (i in 0..s0.length - k.length) {
-                          var d = 0
-                          for (j in k.indices) if (s0[i + j] != k[j]) { d++; if (d > 1) break }
-                          if (d <= 1) { best = y; break }
+                      for (len in k.length - 1..k.length + 1) {
+                          if (s0.length < len) continue
+                          if ((0..s0.length - len).any { i -> within1(s0.substring(i, i + len), k) }) { best = y; break }
                       }
                   }
                   return best
