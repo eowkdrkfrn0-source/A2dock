@@ -4074,6 +4074,10 @@ jobs:
                           btn("＋ LOT 직접") { textDialog("출고 LOT 추가", "") { v -> if (v.isNotBlank()) { outRows.add(OutRow(v.uppercase(), matchLot(v.uppercase()))); showOut() } } },
                           btn("목록 비우기") { ask("출고 목록 비우기", "읽은 출고 목록을 지울까요?", "지우기") { outRows.clear(); outPicked.clear(); showOut() } }
                       ))
+                      val lt = getSharedPreferences("rack_ui", MODE_PRIVATE).getString("lastOutText", "") ?: ""
+                      if (lt.isNotBlank()) content.addView(btn("🔤 캡처에서 읽은 글자 보기") {
+                          Dlg(this).setTitle("마지막 캡처에서 읽은 글자").setMessage(lt).setPositiveButton("확인", null).show()
+                      })
                   }
                   val bottom = vbox()
                   val n = outPicked.count { id -> items.any { it.id == id && it.loc.isNotEmpty() } }
@@ -4126,6 +4130,7 @@ jobs:
               }
 
               private fun applyOut(rows: List<RRef>, text: String) {
+                  getSharedPreferences("rack_ui", MODE_PRIVATE).edit().putString("lastOutText", text.take(20000)).apply()
                   val lots = LinkedHashSet<String>()
                   rows.forEach { lots.add(it.lot) }
                   text.split('\n').forEach { l -> Labels.allLots(Labels.norm(l)).forEach { lots.add(it) } }
@@ -5092,7 +5097,7 @@ jobs:
                           val bm = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(c.contentResolver, u)) { d, _, _ ->
                               d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
                           }
-                          val sc = minOf(3f, 3000f / maxOf(bm.width, bm.height))
+                          val sc = minOf(2f, 3000f / maxOf(bm.width, bm.height))
                           if (sc > 1.2f) return com.google.mlkit.vision.common.InputImage.fromBitmap(android.graphics.Bitmap.createScaledBitmap(bm, (bm.width * sc).toInt(), (bm.height * sc).toInt(), true), 0)
                           return com.google.mlkit.vision.common.InputImage.fromBitmap(bm, 0)
                       }
