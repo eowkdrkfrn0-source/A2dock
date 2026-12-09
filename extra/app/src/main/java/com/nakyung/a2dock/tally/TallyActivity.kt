@@ -515,10 +515,12 @@ class TallyActivity : ComponentActivity() {
         "YELLOW" to Color.rgb(234, 179, 8), "ORANGE" to Color.rgb(249, 115, 22), "WHITE" to Color.rgb(229, 231, 235),
         "BLACK" to Color.rgb(60, 60, 60), "PURPLE" to Color.rgb(168, 85, 247), "PINK" to Color.rgb(236, 72, 153),
         "BROWN" to Color.rgb(146, 94, 56), "GRAY" to Color.rgb(148, 163, 184))
-    private fun colorEmoji(c: String) = when (c.uppercase()) {
+    /** PINK-LINE → PINK */
+    private fun baseColor(c: String) = c.uppercase().substringBefore('-').trim()
+    private fun colorEmoji(c: String) = when (baseColor(c)) {
         "BLUE" -> "🔵"; "RED" -> "🔴"; "GREEN" -> "🟢"; "YELLOW" -> "🟡"; "ORANGE" -> "🟠"; "WHITE" -> "⚪"
-        "BLACK" -> "⚫"; "PURPLE" -> "🟣"; "BROWN" -> "🟤"; "" -> ""; else -> "◼"
-    }
+        "BLACK" -> "⚫"; "PURPLE" -> "🟣"; "BROWN" -> "🟤"; "PINK" -> "🩷"; "GRAY", "GREY" -> "🩶"; "" -> ""; else -> "◼"
+    } + (if (c.contains('-')) "-" + c.uppercase().substringAfter('-').trim() else "")
     /** 화면에 보일 발신번호: "SHG 81366 🔵" */
     private fun coaTitle(coa: String): String {
         val p = prodOf(coa); val c = colorOf(coa)
@@ -569,13 +571,17 @@ class TallyActivity : ComponentActivity() {
         toast("통지 읽는 중…")
         recognizer.process(img).addOnSuccessListener { vt ->
             // 줄(행) 단위로 모으기: 같은 높이에 있는 글자들
-            data class W(val t: String, val cy: Int, val h: Int, val x: Int)
+            data class W(val t: String, val cy: Int, val h: Int, val x: Int, val cx: Int = 0, val w: Int = 0)
             val ws = ArrayList<W>()
             for (b in vt.textBlocks) for (l in b.lines) for (e in l.elements) {
                 val r = e.boundingBox ?: continue
-                ws.add(W(e.text.trim(), r.centerY(), r.height(), r.left))
+                ws.add(W(e.text.trim(), r.centerY(), r.height(), r.left, r.centerX(), r.width()))
             }
-            val prodRe = Regex("""^(SHG|SSHG|HG|CGG|PWG?|GOB|Fi\d.*|FI\d.*|F\d.*)$""", RegexOption.IGNORE_CASE)
+            // 표 머리글 "제품명"·"COLOR" 칸 위치 → 그 칸 아래 글자 (목록에 없는 새 제품명도)
+            val hProd = ws.firstOrNull { it.t.contains("제품") }
+            val hCol = ws.firstOrNull { it.t.uppercase().startsWith("COLOR") }
+            val codeRe = Regex("""^[A-Za-z][A-Za-z0-9().\-]{1,11}$""")
+            val prodRe = Regex("""^(SHG|SSHG|HG|CGG|PWG?|GOB|KZ\w*|Fi\d.*|FI\d.*|F\d.*)$""", RegexOption.IGNORE_CASE)
             var n = 0
             val found = ArrayList<String>()
             for (bk in bookings) {
@@ -583,8 +589,12 @@ class TallyActivity : ComponentActivity() {
                 var prod = ""; var col = ""
                 for (hw in hits) {
                     val row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h, 20) && it.x > hw.x }.sortedBy { it.x }
+                    if (prod.isEmpty() && hProd != null) prod = row.filter { kotlin.math.abs(it.cx - hProd.cx) < maxOf(hProd.w * 2, 60) && codeRe.matches(it.t) && baseColor(it.t) !in COLORS.keys }
+                        .minByOrNull { kotlin.math.abs(it.cx - hProd.cx) }?.t ?: ""
                     if (prod.isEmpty()) prod = row.firstOrNull { prodRe.matches(it.t) }?.t ?: ""
-                    if (col.isEmpty()) col = row.firstOrNull { it.t.uppercase() in COLORS.keys }?.t?.uppercase() ?: ""
+                    if (col.isEmpty() && hCol != null) col = row.filter { kotlin.math.abs(it.cx - hCol.cx) < maxOf(hCol.w * 2, 80) && baseColor(it.t) in COLORS.keys }
+                        .minByOrNull { kotlin.math.abs(it.cx - hCol.cx) }?.t?.uppercase() ?: ""
+                    if (col.isEmpty()) col = row.firstOrNull { baseColor(it.t) in COLORS.keys }?.t?.uppercase() ?: ""
                 }
                 if (prod.isNotEmpty() || col.isNotEmpty()) {
                     val h = hdr.getOrPut(bk.coa) { HashMap() }
@@ -637,6 +647,24 @@ class TallyActivity : ComponentActivity() {
     private fun dockVisible(b: Booking): Boolean { val f = dockFilter; return f.isEmpty() || f in dockOf(b.coa).split(',').map { it.trim() } }
 
     /** 맨 위 도크 탭: 전체 · 2번 · 3번 · 5번 · 7번 */
+    /** 발신번호 바로가기: 누르면 그 발신번호 카드로 이동 */
+    private val coaAnchors = HashMap<String, View>()
+    private fun coaJump(): View {
+        coaAnchors.clear()
+        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(6)) }
+        for (b in bookings) {
+            if (!dockVisible(b)) continue
+            val c = b.coa
+            val v = btn(coaTitle(c), GREY_BTN) {
+                val a = coaAnchors[c] ?: return@btn
+                curScroll?.smoothScrollTo(0, maxOf(0, a.top - dp(8)))
+            }
+            v.textSize = 15f; v.isAllCaps = false; v.minHeight = dp(44)
+            line.addView(v, LinearLayout.LayoutParams(-2, dp(46)).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(line) }
+    }
+
     private fun dockTabs(onPick: () -> Unit): View {
         val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val f = dockFilter
@@ -741,7 +769,7 @@ class TallyActivity : ComponentActivity() {
             addView(label("아직 패킹리스트가 없습니다.", 16f, Color.WHITE, true))
             addView(label("최근 파일에서 고르거나, 카톡에서 공유 → 탈리로 보내세요.", 14f, SUB))
         })
-        if (bookings.isNotEmpty()) root.addView(dockTabs { showSetup() })
+        if (bookings.isNotEmpty()) { root.addView(dockTabs { showSetup() }); if (bookings.size > 1) root.addView(coaJump()) }
         for (b in bookings) {
             if (!dockVisible(b)) continue
             val c = cap(b.coa)
@@ -749,6 +777,7 @@ class TallyActivity : ComponentActivity() {
             val r = ranges[b.coa]
             val ok = c > 0 && r != null && rc == c * per
             val cd = card(if (ok) TEAL else null)
+            coaAnchors[b.coa] = cd
             val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             top.addView(label(coaTitle(b.coa) + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             top.addView(chip(if (ok) "준비 완료" else "확인 필요", if (ok) TEAL else Color.rgb(180, 120, 20)))
@@ -776,7 +805,7 @@ class TallyActivity : ComponentActivity() {
             ))
             cd.addView(row(
                 label("🏷 " + listOf(prodOf(b.coa), colorOf(b.coa)).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "제품명·컬러 없음" }, 16f,
-                    if (prodOf(b.coa).isEmpty() && colorOf(b.coa).isEmpty()) SUB else (COLORS[colorOf(b.coa)] ?: Color.WHITE).let { if (it == Color.rgb(60, 60, 60)) Color.WHITE else it }, true).apply { gravity = Gravity.CENTER_VERTICAL },
+                    if (prodOf(b.coa).isEmpty() && colorOf(b.coa).isEmpty()) SUB else (COLORS[baseColor(colorOf(b.coa))] ?: Color.WHITE).let { if (it == Color.rgb(60, 60, 60)) Color.WHITE else it }, true).apply { gravity = Gravity.CENTER_VERTICAL },
                 btn("제품·컬러") { askProd(b.coa) }.apply { minHeight = dp(42); textSize = 14f }
             ))
             cd.addView(label(b.plName, 11f, Color.rgb(110, 118, 134)))
@@ -2113,12 +2142,14 @@ class TallyActivity : ComponentActivity() {
         root.addView(btn("📄  전체 발신번호 엑셀 만들기", TEAL) { exportChecked(bookings.filter { b -> groups.any { it.coa == b.coa } }.map { it.coa }) })
         root.addView(row(btn("▶ 스캔 계속", PRIMARY) { showScan(testMode) }, btn("⚙ 설정") { showSetup() }))
         root.addView(dockTabs { showResult() })
+        if (bookings.size > 1) root.addView(coaJump())
 
         for (b in bookings) {
             if (!dockVisible(b)) continue
             val gs = groups.filter { it.coa == b.coa }
             val issues = verify(b)
             val cd = card(if (issues.isEmpty()) TEAL else null)
+            coaAnchors[b.coa] = cd
             val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             top.addView(label(coaTitle(b.coa) + dockText(b.coa).let { if (it.isEmpty()) "" else "  📍$it" }, 22f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             top.addView(chip("묶음 ${gs.size}/${cap(b.coa).takeIf { it > 0 } ?: "?"}", PRIMARY))
