@@ -2538,7 +2538,10 @@ jobs:
                                       val p = t?.let { Labels.fromText(it.text) }
                                       when {
                                           p == null -> nCargo++
-                                          p.mk == Labels.GATES_QR -> nGates++
+                                          p.mk == Labels.GATES_QR -> {
+                                              // 사진 확인은 재고와 맞춰보기만 하니까, 재고에 똑같은 LOT가 있으면 글자로도 인정
+                                              if (stock().any { normLot(it.lot) == normLot(p.lot) }) { nLabel++; labels.add(Parsed("Gates", p.lot)) } else nGates++
+                                          }
                                           else -> { nLabel++; labels.add(p) }
                                       }
                                   }
@@ -4367,6 +4370,8 @@ jobs:
               }
 
               // ======================= 재고 목록·대조 =======================
+              /** 재고 대조 보기 탭 (이 폰에만) */
+              private var refTab = "none"
               private fun showRef() {
                   screen = "ref"
                   val content = vbox()
@@ -4381,27 +4386,62 @@ jobs:
                   if (refs.isNotEmpty()) c.addView(btn("🔍 대조 확인 (B/L 다름·비슷한 번호)", Color.rgb(161, 98, 7)) { showReview() })
                   if (refs.isNotEmpty()) c.addView(btn("목록 비우기") { ask("목록 비우기", "불러온 재고 목록을 지울까요? (재고는 그대로)", "지우기") { refs.clear(); save(); showRef() } })
                   content.addView(c)
-                  if (refs.isNotEmpty()) {
-                      if (normItems() or (fillFromRefs() > 0)) save()
-                      val st = stock()
-                      val stockLots = st.map { it.lot }.toHashSet()
-                      val onlyList = refs.values.filter { it.lot !in stockLots }
-                      val onlyRack = st.filter { !refs.containsKey(it.lot) }
-                      content.addView(label("대조 결과", 16f, Color.WHITE, true).apply { setPadding(0, dp(8), 0, 0) })
-                      content.addView(label("✓ 목록·랙 둘 다: ${st.size - onlyRack.size}개", 14f, GREEN))
-                      val plus = refs.values.filter { it.add }
-                      if (plus.isNotEmpty()) {
-                          content.addView(label("＋재고 (목록에 없지만 실재고): ${plus.size}개", 14f, Color.rgb(120, 190, 255), true))
-                          for (r in plus) content.addView(label("· ${r.lot}  ${r.name}  +재고  (눌러서 빼기)", 12f, Color.rgb(120, 190, 255)).apply {
-                              setOnClickListener { ask("+재고 빼기", "${r.lot} 를 목록에서 뺄까요?", "빼기") { refs.remove(r.lot); save(); showRef() } }
-                          })
-                      }
-                      content.addView(label("목록에만 있음 (재고 남았는데 아직 안 찍음): ${onlyList.size}개", 14f, Color.rgb(243, 201, 138), true))
-                      for (r in onlyList.take(300)) content.addView(label("· ${r.lot}  ${r.name}  ${shortDate(r.inDate)}  ${r.bl}", 12f, SUB))
-                      content.addView(label("랙에만 있음 (목록에 없음): ${onlyRack.size}개", 14f, RED, true).apply { setPadding(0, dp(8), 0, 0) })
-                      if (onlyRack.isNotEmpty()) content.addView(label("실재고면 눌러서 +재고로 넣으세요", 12f, Color.rgb(243, 201, 138)))
-                      for (s in onlyRack.take(300)) content.addView(label("· ${s.loc}  ${s.lot}  ${s.name}   ＋", 13f, Color.WHITE).apply {
-                          setPadding(0, dp(6), 0, dp(6)); setOnClickListener { addPlus(s) }
+                  if (refs.isNotEmpty() && (normItems() or (fillFromRefs() > 0))) save()
+                  val st = stock()
+                  val stockLots = st.map { it.lot }.toHashSet()
+                  val hasX = refs.isNotEmpty()
+                  val inX = { x: RItem -> refs.containsKey(x.lot) }
+                  val inP = { x: RItem -> x.pv.isNotEmpty() }
+                  val both = st.filter { inX(it) && inP(it) }
+                  val onlyP = st.filter { !inX(it) && inP(it) }
+                  val onlyX = st.filter { inX(it) && !inP(it) }
+                  val none = st.filter { !inX(it) && !inP(it) }
+                  val onlyList = refs.values.filter { it.lot !in stockLots && !it.add }
+                  // 요약
+                  val sm = card()
+                  sm.addView(label("재고 ${st.size}개 대조 현황", 17f, Color.WHITE, true))
+                  sm.addView(label("📷 사진 대조 완료  ${st.count(inP)} / ${st.size}", 15f, Color.rgb(45, 212, 191), true))
+                  sm.addView(label("📊 엑셀 대조 완료  " + (if (hasX) "${st.count(inX)} / ${st.size}" else "엑셀 없음"), 15f, Color.rgb(96, 165, 250), true))
+                  sm.addView(label("✅ 둘 다 완료  ${both.size} / ${st.size}", 15f, GREEN, true))
+                  content.addView(sm)
+                  // 보기 고르기
+                  val tabs = listOf(
+                      "none" to "❓ 둘 다 안 됨 ${none.size}", "onlyP" to "📷 사진만 ${onlyP.size}", "onlyX" to "📊 엑셀만 ${onlyX.size}",
+                      "both" to "✅ 둘 다 ${both.size}", "list" to "엑셀에만 ${onlyList.size}", "all" to "전체 ${st.size}")
+                  for (pair in tabs.chunked(3)) content.addView(LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      for ((k, t) in pair) addView(Button(this@RackActivity).apply {
+                          text = t; textSize = 13f; isAllCaps = false; stateListAnimator = null
+                          setTextColor(if (refTab == k) Color.WHITE else SUB)
+                          background = round(if (refTab == k) BLUE else CARD, 10)
+                          setOnClickListener { refTab = k; showRef() }
+                      }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { setMargins(dp(2), dp(3), dp(2), dp(3)) })
+                  })
+                  fun itemRow(x: RItem) = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                      background = round(CARD, 10); setPadding(dp(12), dp(8), dp(10), dp(8))
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
+                      val t = vbox()
+                      t.addView(label("${x.loc}  ${x.lot}", 15f, Color.WHITE, true))
+                      t.addView(label(x.name + (if (x.bl.isNotBlank()) " · ${x.bl}" else ""), 11f, SUB))
+                      addView(t, LinearLayout.LayoutParams(0, -2, 1f))
+                      addView(label((if (inP(x)) "📷" else "··") + " " + (if (inX(x)) "📊" else if (refs.values.any { it.add && it.lot == x.lot }) "＋" else "··"), 18f, Color.WHITE))
+                      if (hasX && !inX(x)) setOnClickListener { addPlus(x) }
+                  }
+                  val list = when (refTab) { "none" -> none; "onlyP" -> onlyP; "onlyX" -> onlyX; "both" -> both; "all" -> st; else -> emptyList() }
+                  when (refTab) {
+                      "none" -> content.addView(label("사진도 엑셀도 확인 안 된 재고 — 라벨 사진을 보내거나 엑셀을 넣으세요" + if (hasX) " · 실재고면 눌러서 +재고" else "", 12f, Color.rgb(243, 201, 138)))
+                      "onlyP" -> content.addView(label("사진으로는 확인됐지만 엑셀(목록)에 없음" + if (hasX) " · 실재고면 눌러서 +재고" else "", 12f, Color.rgb(243, 201, 138)))
+                      "onlyX" -> content.addView(label("엑셀과는 맞지만 라벨 사진이 아직 없음", 12f, SUB))
+                      "list" -> content.addView(label("엑셀에는 재고가 남았는데 랙에 없음 (아직 안 찍음)", 12f, Color.rgb(243, 201, 138)))
+                  }
+                  if (refTab == "list") for (r in onlyList.take(300)) content.addView(label("· ${r.lot}  ${r.name}  ${shortDate(r.inDate)}  ${r.bl}", 12f, SUB))
+                  else for (x in list.sortedBy { locSortKey(it.loc) }.take(400)) content.addView(itemRow(x))
+                  val plus = refs.values.filter { it.add }
+                  if (plus.isNotEmpty() && refTab == "all") {
+                      content.addView(label("＋재고 (목록에 없지만 실재고): ${plus.size}개 — 눌러서 빼기", 13f, Color.rgb(120, 190, 255), true).apply { setPadding(0, dp(8), 0, 0) })
+                      for (r in plus) content.addView(label("· ${r.lot}  ${r.name}", 12f, Color.rgb(120, 190, 255)).apply {
+                          setOnClickListener { ask("+재고 빼기", "${r.lot} 를 목록에서 뺄까요?", "빼기") { refs.remove(r.lot); save(); showRef() } }
                       })
                   }
                   page(topBar("재고 목록·대조", "${refs.size}", BLUE), content, null)
