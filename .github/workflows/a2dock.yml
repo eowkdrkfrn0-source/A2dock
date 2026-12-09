@@ -3228,12 +3228,31 @@ jobs:
 
               private var lastAddLot = ""
               private var gatesHintAt = 0L
+              private var gTxtLot = ""
+              private var gTxtFirst = 0L
+              private var gTxtHits = 0
               private fun gatesHint(lot: String) {
                   val now = System.currentTimeMillis()
-                  if (now - gatesHintAt < 2500 || !scanning || screen != "scan") return
+                  if (!scanning || screen != "scan") return
                   if (now - lastAddAt < 2500) return   // 방금 QR로 넣은 직후엔 안내 안 함
+                  // 같은 LOT 글자가 계속 읽히는지 셈 (QR·바코드가 망가진 라벨)
+                  if (lot != gTxtLot || now - gTxtFirst > 15000) { gTxtLot = lot; gTxtFirst = now; gTxtHits = 0 }
+                  gTxtHits++
+                  if (gTxtHits >= 3 && now - gTxtFirst >= 3000 && stock().none { it.lot == lot }) {
+                      gTxtLot = ""; gTxtHits = 0
+                      scanning = false
+                      val inList = refs.containsKey(lot)
+                      Dlg(this).setTitle("QR이 안 읽혀요")
+                          .setMessage("글자로 읽은 LOT가 맞아요?\n\n$lot\n" + (if (inList) "✓ 사무실 목록에 있음 · ${refs[lot]?.name ?: ""}" else if (refs.isNotEmpty()) "⚠ 사무실 목록에 없음" else ""))
+                          .setCancelable(false)
+                          .setPositiveButton("넣기") { _, _ -> scanning = true; onParsed(Parsed("Gates", lot), true) }
+                          .setNegativeButton("취소") { _, _ -> scanning = true }
+                          .show()
+                      return
+                  }
+                  if (now - gatesHintAt < 2500) return
                   gatesHintAt = now
-                  showOverlay(0, lot, "Gates는 오른쪽 위 QR을 비춰주세요", GREY)
+                  showOverlay(0, lot, "QR이나 LOT 바코드를 비춰주세요 (안 읽히면 3초 뒤 확인)", GREY)
               }
               /** 최근 읽힌 바코드 값 (글자 고르기에 같이 보여줌) */
               private var lastBar = ""
@@ -4970,7 +4989,8 @@ jobs:
                       if (lot.isNotEmpty()) return Parsed("Gates", lot, if (part.isNotEmpty()) "P$part" else "", "$qty $unit".trim())
                   }
                   val r = raw.trim().uppercase()
-                  // Gates LOT는 QR에서만 (위에서 처리) — 일반 바코드·글자로는 안 받음
+                  // Gates: QR(위에서 처리) 또는 LOT 바코드(S1 + 9자리, 정확히 그 값만). 글자로는 확인 받고 넣음
+                  if (Regex("S1\\d{9}").matches(r)) return Parsed("Gates", r)
                   if (Regex("PL\\d{8}").matches(r)) return Parsed("Semperflex", r)
                   // 바코드에 다른 값이 앞뒤로 붙어 있어도 LOT 부분만 찾기
                   val c = r.filter { it.isLetterOrDigit() }
