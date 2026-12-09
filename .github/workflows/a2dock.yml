@@ -2534,7 +2534,7 @@ jobs:
                                   next(i + 1); return@addOnCompleteListener
                               }
                               when {
-                                  bc.isEmpty() && rows.size >= 2 -> { nTable++; tableRows.addAll(rows); tableText.append(t?.text ?: "").append('\n') }
+                                  bc.isEmpty() && rows.map { it.lot }.distinct().size >= 5 -> { nTable++; tableRows.addAll(rows); tableText.append(t?.text ?: "").append('\n') }
                                   bc.isNotEmpty() -> { nLabel++; labels.addAll(bc) }
                                   else -> {
                                       val p = t?.let { Labels.fromText(it.text) }
