@@ -2537,7 +2537,7 @@ jobs:
                   fun next(i: Int) {
                       if (i >= uris.size) { done(); return }
                       dlg.setMessage("${i + 1} / ${uris.size}")
-                      val img = try { InputImage.fromFilePath(this, uris[i]) } catch (e: Exception) { null }
+                      val img = try { Labels.bigImage(this, uris[i]) } catch (e: Exception) { null }
                       if (img == null) { nCargo++; next(i + 1); return }
                       barRec.process(img).addOnCompleteListener { bt ->
                           val bc = ArrayList<Parsed>()
@@ -4115,7 +4115,7 @@ jobs:
                       }
                       dlg.setMessage("${i + 1} / ${uris.size}")
                       try {
-                          val img = InputImage.fromFilePath(this, uris[i])
+                          val img = Labels.bigImage(this, uris[i])
                           textRec.process(img)
                               .addOnSuccessListener { t -> found.addAll(Labels.rows(t)); texts.append(t.text).append('\n') }
                               .addOnFailureListener { e -> toast("읽기 실패: ${e.message}") }
@@ -4138,8 +4138,34 @@ jobs:
                   // 재고 LOT와 헷갈린 가짜 LOT는 빼기 (같은 줄을 진짜로 잡았으면)
                   val stockLoose = stock().associateBy { Labels.loose(it.lot) }
                   val fixed = LinkedHashSet<String>()
+                  // BOX NO. 짝: 칸(열)별로 읽혀서 번호와 떨어져도, 앞에 나온 10자리 번호와 짝지음
+                  Regex("B[O0]XN[O0]\\.?:?([0-9OQDB]{1,3})").findAll(whole).forEach { m ->
+                      val inv = Regex("\\d+").findAll(whole.substring(0, m.range.first)).filter { it.value.length >= 10 }.lastOrNull()?.value?.takeLast(10) ?: return@forEach
+                      lots.add(inv + "-" + m.groupValues[1].map { c -> Labels.looseCh(c) }.joinToString("").padStart(3, '0'))
+                  }
                   for (l in lots) fixed.add(stockLoose[Labels.loose(l)]?.lot?.uppercase() ?: l)
                   lots.clear(); lots.addAll(fixed)
+                  // 한 글자만 다른 재고 LOT (3↔8 등) — 표에서 이미 정확히 읽힌 LOT와 겹치면 안 넣음, 후보가 하나일 때만
+                  val near = ArrayList<String>()
+                  run {
+                      val found = lots.map { Labels.loose(it) }.toSet()
+                      val byWin = HashMap<String, MutableSet<String>>()
+                      for (s in stock()) {
+                          val k = Labels.loose(s.lot)
+                          if (k.length < 8 || found.contains(k) || wl.length < k.length) continue
+                          for (i in 0..wl.length - k.length) {
+                              var d = 0
+                              for (j in k.indices) if (wl[i + j] != k[j]) { d++; if (d > 1) break }
+                              if (d != 1) continue
+                              val w = wl.substring(i, i + k.length)
+                              if (found.any { f -> f.contains(w) || w.contains(f) }) continue
+                              byWin.getOrPut(w) { HashSet() }.add(s.lot.uppercase())
+                          }
+                      }
+                      val cnt = HashMap<String, Int>()
+                      byWin.values.forEach { v -> v.forEach { l -> cnt[l] = (cnt[l] ?: 0) + 1 } }
+                      for ((w, v) in byWin) if (v.size == 1) { val l = v.first(); if (!lots.contains(l) && byWin.values.count { it.contains(l) } == 1) { lots.add(l); near.add(l) } }
+                  }
                   var added = 0
                   for (l in lots) {
                       if (outRows.any { it.lot == l }) continue
@@ -4151,6 +4177,9 @@ jobs:
                   save()
                   toast("LOT ${added}건 추가" + if (blFill > 0) " · B/L ${blFill}개 채움" else "")
                   showOut()
+                  if (near.isNotEmpty()) Dlg(this).setTitle("비슷한 글자로 넣음 ${near.size}개")
+                      .setMessage("캡처 글자가 한 글자 달라서 비슷한 재고로 넣었어요. 표와 맞는지 확인하세요.\n\n" + near.joinToString("\n") { l -> "· $l  📍" + (stock().firstOrNull { it.lot.uppercase() == l }?.loc ?: "") })
+                      .setPositiveButton("확인", null).show()
               }
 
               /** 목록 LOT 표기 통일: "2602100646 (BOX NO. 006)" → "2602100646-006" (라벨 찍은 것과 같게) */
@@ -5053,6 +5082,24 @@ jobs:
               private fun fixXS(v: String) = "XS" + v.substring(2)
 
               /** 문자열 안의 첫 LOT */
+              /** 작은 캡처는 2~3배 키워서 읽기 (작은 글씨 3↔8, 0↔O 덜 헷갈림) */
+              fun bigImage(c: android.content.Context, u: android.net.Uri): com.google.mlkit.vision.common.InputImage {
+                  try {
+                      val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                      c.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+                      val m = maxOf(o.outWidth, o.outHeight)
+                      if (m in 1..2399 && android.os.Build.VERSION.SDK_INT >= 28) {
+                          val bm = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(c.contentResolver, u)) { d, _, _ ->
+                              d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                          }
+                          val sc = minOf(3f, 3000f / maxOf(bm.width, bm.height))
+                          if (sc > 1.2f) return com.google.mlkit.vision.common.InputImage.fromBitmap(android.graphics.Bitmap.createScaledBitmap(bm, (bm.width * sc).toInt(), (bm.height * sc).toInt(), true), 0)
+                          return com.google.mlkit.vision.common.InputImage.fromBitmap(bm, 0)
+                      }
+                  } catch (e: Throwable) { }
+                  return com.google.mlkit.vision.common.InputImage.fromFilePath(c, u)
+              }
+
               /** B/L 번호 안 숫자는 LOT로 안 봄 (EGLV0516… 의 5를 S로 읽는 경우) */
               private val reBlTok = Regex("EGLV[0-9A-Z]{12}|JSE[0-9A-Z]{8}|CHE[0-9A-Z]{7}")
               fun stripBl(n: String) = n.replace(reBlTok, "|")
