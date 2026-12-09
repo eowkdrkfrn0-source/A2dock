@@ -140,7 +140,7 @@ jobs:
                       android:name=".RackActivity"
                       android:label="한울 현황"
                       android:exported="true"
-                      android:launchMode="singleTop"
+                      android:launchMode="singleTask"
                       android:screenOrientation="portrait"
                       android:windowSoftInputMode="adjustResize">
                       <intent-filter>
@@ -2489,7 +2489,7 @@ jobs:
                   var nTable = 0; var nLabel = 0; var nCargo = 0; var nGates = 0
                   val notices = ArrayList<String>()
                   // 재고 LOT (글자만, 긴 것부터) — 사진 글자에서 찾기용
-                  val stockLotsFlat = stock().map { it.lot.uppercase().filter { c -> c.isLetterOrDigit() } to it.lot }.distinctBy { it.first }.sortedByDescending { it.first.length }
+                  val stockLotsFlat = stock().map { Labels.loose(it.lot) to it.lot }.distinctBy { it.first }.sortedByDescending { it.first.length }
                   fun done() {
                       dlg.dismiss()
                       // 패킹리스트 통지(제품명·컬러 표)는 탈리로 넘김
@@ -2539,7 +2539,7 @@ jobs:
                                   else -> {
                                       val p = t?.let { Labels.fromText(it.text) }
                                       // 라벨 규칙과 상관없이: 사진 글자 안에 재고 LOT가 그대로 들어 있으면 확인 (처음 보는 라벨 형식도)
-                                      val flat = (t?.text ?: "").uppercase().filter { it.isLetterOrDigit() }
+                                      val flat = Labels.loose(t?.text ?: "")
                                       val inStock = if (flat.length < 6) emptyList() else stockLotsFlat.filter { (k, _) -> k.length >= 6 && flat.contains(k) }.map { it.second }
                                       when {
                                           inStock.isNotEmpty() -> { nLabel++; inStock.forEach { lot -> labels.add(Parsed(mkOf(lot), lot)) } }
@@ -4993,6 +4993,9 @@ jobs:
               private val reDate = Regex("20\\d\\d[-./]\\d{1,2}[-./]\\d{1,2}")
 
               fun norm(s: String): String = s.uppercase().replace(" ", "").replace("\n", "")
+              /** 헷갈리는 글자를 같게 (O·Q·D→0, I·L→1, Z→2, B→8) — 재고 LOT 대조용 */
+              fun looseCh(c: Char): Char = when (c) { 'O', 'Q', 'D' -> '0'; 'I', 'L' -> '1'; 'Z' -> '2'; 'B' -> '8'; else -> c }
+              fun loose(s: String): String = s.uppercase().filter { it.isLetterOrDigit() }.map { looseCh(it) }.joinToString("")
 
               private fun fixPL(v: String) = "PL" + v.substring(2)
               private fun fixXS(v: String) = "XS" + v.substring(2)
@@ -5071,6 +5074,11 @@ jobs:
                   }
                   // Gates : S 로트 글자
                   reGatesS.find(n)?.let { return Parsed(GATES_QR, it.value) }   // Gates는 QR로만 넣음 → 안내만
+                  // 글자 하나 잘못 읽어도 (O→0, I·L→1 …): LOT 뒤 S + 10자리
+                  Regex("L[O0]T[:.]?S([0-9OQDILZB]{10})").find(n)?.let { m ->
+                      val d = "S" + m.groupValues[1].map { c -> looseCh(c) }.joinToString("")
+                      if (reGatesS.matches(d)) return Parsed(GATES_QR, d)
+                  }
                   return null
               }
 
