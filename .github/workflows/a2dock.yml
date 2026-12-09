@@ -1522,6 +1522,14 @@ jobs:
                           val memo = h.optString("memo"); val bl = h.optString("bl"); val who = h.optString("who")
                           c.addView(label(t.drop(11) + " · 📍" + (if (k == "이동" && memo.isNotBlank()) memo else h.optString("loc").ifBlank { "-" }) +
                               (if (bl.isNotBlank()) " · B/L $bl" else "") + (if (who.isNotBlank()) " · 👤$who" else ""), 13f, SUB))
+                          if ((k == "LOT 고치기" || k == "B/L") && memo.isNotBlank()) c.addView(label(memo, 13f, GOLD))
+                          if (k == "LOT 고치기" && memo.contains("→")) {
+                              c.addView(label("↩ 잘못 고쳤으면 눌러서 되돌리기", 12f, GOLD))
+                              c.setOnClickListener {
+                                  startActivity(Intent(this, RackActivity::class.java).putExtra("restore", h.toString()))
+                                  overridePendingTransition(0, 0)
+                              }
+                          }
                           if (k == "출고" || k == "삭제") {
                               c.addView(label("↩ 잘못했으면 눌러서 되살리기", 12f, GOLD))
                               c.setOnClickListener {
@@ -2423,6 +2431,18 @@ jobs:
                   val h = try { JSONObject(js) } catch (e: Exception) { return }
                   val lot = h.optString("lot"); if (lot.isBlank()) return
                   val k = h.optString("k")
+                  if (k == "LOT 고치기") {
+                      val m = Regex("(\\S+) → (\\S+)$").find(h.optString("memo")) ?: run { toast("이전 LOT 기록이 없어요"); return }
+                      val old = m.groupValues[1]; val nw = m.groupValues[2]
+                      val it = stock().firstOrNull { x -> x.lot == nw } ?: run { toast("$nw 가 지금 재고에 없어요"); return }
+                      ask("LOT 되돌리기", "📍 ${it.loc}\n\n$nw\n→ $old 로 되돌릴까요?", "되돌리기") {
+                          it.lot = old; it.mk = mkOf(old)
+                          refs[old]?.let { r -> if (r.name.isNotBlank()) it.name = r.name; if (r.qty.isNotBlank()) it.qty = r.qty; if (r.inDate.isNotBlank()) it.inDate = r.inDate }
+                          log("LOT 고치기", it, "되돌리기: $nw → $old")
+                          save(); toast("$old 로 되돌렸어요 · ${it.loc}"); showHome()
+                      }
+                      return
+                  }
                   stock().firstOrNull { it.lot == lot }?.let { toast("이미 재고에 있어요 · ${it.loc}"); return }
                   val loc = h.optString("loc").ifBlank { "평치" }
                   ask("되살리기", "$lot\n${h.optString("name")}\n\n${h.optString("t")} $k 기록을 취소하고\n📍 $loc 에 다시 넣을까요?", "되살리기") {
@@ -2487,6 +2507,7 @@ jobs:
                   val tableRows = ArrayList<RRef>(); val tableText = StringBuilder()
                   val labels = ArrayList<Parsed>()
                   var nTable = 0; var nLabel = 0; var nCargo = 0; var nGates = 0
+                  val cargoTexts = ArrayList<String>()
                   val notices = ArrayList<String>()
                   // 재고 LOT (글자만, 긴 것부터) — 사진 글자에서 찾기용
                   val stockLotsFlat = stock().map { Labels.loose(it.lot) to it.lot }.distinctBy { it.first }.sortedByDescending { it.first.length }
@@ -2507,6 +2528,10 @@ jobs:
                       val d = Dlg(this).setTitle("사진 정리").setMessage(msg.toString())
                       if (v[1] + v[2] > 0) d.setPositiveButton("확인하기") { _, _ -> showReview() }.setNegativeButton("나중에", null)
                       else d.setPositiveButton("확인", null)
+                      if (cargoTexts.isNotEmpty()) d.setNeutralButton("읽은 글자 보기") { _, _ ->
+                          Dlg(this).setTitle("건너뛴 사진에서 읽은 글자").setMessage(cargoTexts.joinToString("\n\n──────\n\n"))
+                              .setPositiveButton("확인", null).show()
+                      }
                       d.show()
                   }
                   fun next(i: Int) {
@@ -2543,7 +2568,11 @@ jobs:
                                       val inStock = if (flat.length < 6) emptyList() else stockLotsFlat.filter { (k, _) -> k.length >= 6 && flat.contains(k) }.map { it.second }
                                       when {
                                           inStock.isNotEmpty() -> { nLabel++; inStock.forEach { lot -> labels.add(Parsed(mkOf(lot), lot)) } }
-                                          p == null -> nCargo++
+                                          flat.length >= 8 && Labels.fuzzyOne(flat, stockLotsFlat) != null -> {
+                                              val lot = Labels.fuzzyOne(flat, stockLotsFlat)!!
+                                              nLabel++; labels.add(Parsed(mkOf(lot), lot))
+                                          }
+                                          p == null -> { nCargo++; cargoTexts.add("사진 ${i + 1}\n" + (t?.text ?: "(글자 없음)").take(1500)) }
                                           p.mk == Labels.GATES_QR -> nGates++
                                           else -> { nLabel++; labels.add(p) }
                                       }
@@ -4103,6 +4132,14 @@ jobs:
                   // 글자 전체에 재고 LOT 가 들어있으면 그것도 (Polyhose 등)
                   val whole = Labels.norm(text)
                   for (s in stock()) if (s.lot.length >= 6 && whole.contains(s.lot.uppercase().replace(" ", ""))) lots.add(s.lot.uppercase())
+                  // 글자가 조금 틀려도 (O→0, 5↔S …) 재고 LOT와 같으면
+                  val wl = Labels.loose(Labels.stripBl(whole))
+                  for (s in stock()) { val k = Labels.loose(s.lot); if (k.length >= 8 && wl.contains(k)) lots.add(s.lot.uppercase()) }
+                  // 재고 LOT와 헷갈린 가짜 LOT는 빼기 (같은 줄을 진짜로 잡았으면)
+                  val stockLoose = stock().associateBy { Labels.loose(it.lot) }
+                  val fixed = LinkedHashSet<String>()
+                  for (l in lots) fixed.add(stockLoose[Labels.loose(l)]?.lot?.uppercase() ?: l)
+                  lots.clear(); lots.addAll(fixed)
                   var added = 0
                   for (l in lots) {
                       if (outRows.any { it.lot == l }) continue
@@ -4994,14 +5031,36 @@ jobs:
 
               fun norm(s: String): String = s.uppercase().replace(" ", "").replace("\n", "")
               /** 헷갈리는 글자를 같게 (O·Q·D→0, I·L→1, Z→2, B→8) — 재고 LOT 대조용 */
-              fun looseCh(c: Char): Char = when (c) { 'O', 'Q', 'D' -> '0'; 'I', 'L' -> '1'; 'Z' -> '2'; 'B' -> '8'; else -> c }
+              fun looseCh(c: Char): Char = when (c) { 'O', 'Q', 'D' -> '0'; 'I', 'L' -> '1'; 'Z' -> '2'; 'B' -> '8'; 'S' -> '5'; 'G' -> '6'; else -> c }
+              /** 정확히 같은 게 없을 때: 한 글자만 다른 재고 LOT (후보가 딱 하나일 때만) */
+              fun fuzzyOne(flat: String, keys: List<Pair<String, String>>): String? {
+                  val hit = HashSet<String>()
+                  for ((k, lot) in keys) {
+                      if (k.length < 8 || flat.length < k.length) continue
+                      var ok = false
+                      for (i in 0..flat.length - k.length) {
+                          var d = 0
+                          for (j in k.indices) if (flat[i + j] != k[j]) { d++; if (d > 1) break }
+                          if (d <= 1) { ok = true; break }
+                      }
+                      if (ok) { hit.add(lot); if (hit.size > 1) return null }
+                  }
+                  return hit.firstOrNull()
+              }
               fun loose(s: String): String = s.uppercase().filter { it.isLetterOrDigit() }.map { looseCh(it) }.joinToString("")
 
               private fun fixPL(v: String) = "PL" + v.substring(2)
               private fun fixXS(v: String) = "XS" + v.substring(2)
 
               /** 문자열 안의 첫 LOT */
-              fun findLot(n: String): String? {
+              /** B/L 번호 안 숫자는 LOT로 안 봄 (EGLV0516… 의 5를 S로 읽는 경우) */
+              private val reBlTok = Regex("EGLV[0-9A-Z]{12}|JSE[0-9A-Z]{8}|CHE[0-9A-Z]{7}")
+              fun stripBl(n: String) = n.replace(reBlTok, "|")
+              /** 표의 Polyhose "2602100646 (BOX NO. 009)" → 2602100646-009 */
+              private val rePolyBox = Regex("(\\d{10})\\(?B[O0]XN[O0]\\.?:?(\\d{1,3})")
+              fun findLot(n0: String): String? {
+                  val n = stripBl(n0)
+                  rePolyBox.find(n)?.let { return it.groupValues[1] + "-" + it.groupValues[2].padStart(3, '0') }
                   reXS.find(n)?.let { return fixXS(it.value) }
                   rePL.find(n)?.let { return fixPL(it.value) }
                   reGatesS.find(n)?.let { return it.value }
@@ -5009,8 +5068,10 @@ jobs:
                   return null
               }
 
-              fun allLots(n: String): List<String> {
+              fun allLots(n0: String): List<String> {
+                  val n = stripBl(n0)
                   val out = ArrayList<String>()
+                  rePolyBox.findAll(n).forEach { out.add(it.groupValues[1] + "-" + it.groupValues[2].padStart(3, '0')) }
                   reXS.findAll(n).forEach { out.add(fixXS(it.value)) }
                   rePL.findAll(n).forEach { out.add(fixPL(it.value)) }
                   reGatesS.findAll(n).forEach { out.add(it.value) }
@@ -5073,7 +5134,7 @@ jobs:
                       return Parsed("Semperflex", fixPL(m.value), "", if (q.isNotEmpty()) "$q M" else "")
                   }
                   // Gates : S 로트 글자
-                  reGatesS.find(n)?.let { return Parsed(GATES_QR, it.value) }   // Gates는 QR로만 넣음 → 안내만
+                  reGatesS.find(stripBl(n))?.let { return Parsed(GATES_QR, it.value) }   // Gates는 QR로만 넣음 → 안내만
                   // 글자 하나 잘못 읽어도 (O→0, I·L→1 …): LOT 뒤 S + 10자리
                   Regex("L[O0]T[:.]?S([0-9OQDILZB]{10})").find(n)?.let { m ->
                       val d = "S" + m.groupValues[1].map { c -> looseCh(c) }.joinToString("")
