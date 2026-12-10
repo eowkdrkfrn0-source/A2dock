@@ -4344,11 +4344,18 @@ jobs:
                   }.sortedBy { locSortKey(it.first.loc) }
                   val listOnly = refs.values.filter { it.lot !in stockLots && !it.add }
                   val sim = ArrayList<Sim>(); val rackOnly = ArrayList<RItem>()
+                  val shipped = hist.filter { it.optString("k") == "출고" }.map { it.optString("lot") }.toHashSet()
+                  val cand = LinkedHashMap<RItem, List<RRef>>()
                   for (s in st.filter { !refs.containsKey(it.lot) }.sortedBy { locSortKey(it.loc) }) {
                       val no = s.nm.split(',').toSet()
-                      val c = listOnly.filter { it.lot !in no && it.lot.length == s.lot.length && s.lot.indices.count { i -> s.lot[i] != it.lot[i] } <= 2 }
-                          .sortedWith(compareBy({ r -> if (s.bl.isNotBlank() && blSame(s.bl, r.bl)) 0 else 1 }, { r -> lotDiff(s.lot, r.lot) }))
-                          .take(3)
+                      cand[s] = listOnly.filter { it.lot !in no && it.lot !in shipped && it.lot.length == s.lot.length && s.lot.indices.count { i -> s.lot[i] != it.lot[i] } <= 2 }
+                          .filter { r -> s.bl.isBlank() || r.bl.isBlank() || blSame(s.bl, r.bl) }   // B/L 다르면 다른 화물
+                          .sortedBy { r -> lotDiff(s.lot, r.lot) }
+                  }
+                  // 같은 후보를 여러 재고에 추천하면 빼기 (한 LOT가 둘일 순 없음)
+                  val used = cand.values.flatten().groupingBy { it.lot }.eachCount()
+                  for ((s, cs) in cand) {
+                      val c = cs.filter { (used[it.lot] ?: 0) == 1 }.take(3)
                       if (c.isNotEmpty()) sim.add(Sim(s, c)) else rackOnly.add(s)
                   }
                   return Review(bl, sim, rackOnly, listOnly, photo)
