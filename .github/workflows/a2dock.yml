@@ -335,6 +335,7 @@ jobs:
               // ---------- 데이터 ----------
               private val left = mutableListOf<Slot>()
               private val right = mutableListOf<Slot>()
+              private val mid = mutableListOf<Slot>()      // 통로 맨 위 가운데 1줄
               private val history = mutableListOf<String>()      // "시각|구분|B/L|파레트|줄|공간|메모"
               private val undoStack = ArrayList<String>()
               private var screen = "main"
@@ -503,11 +504,28 @@ jobs:
               }
 
               private fun colorOf(bl: String): Int = PALETTE[Math.floorMod(bl.hashCode(), PALETTE.size)]
-              private fun lane(side: Char) = if (side == 'L') left else right
-              private fun sideName(side: Char) = if (side == 'L') "좌측" else "우측"
-              private fun sideOf(s: Slot): Char = if (left.contains(s)) 'L' else 'R'
+              private fun lane(side: Char) = when (side) { 'L' -> left; 'M' -> mid; else -> right }
+              private fun sideName(side: Char) = when (side) { 'L' -> "좌측"; 'M' -> "통로"; else -> "우측" }
+              private fun sideOf(s: Slot): Char = when { left.contains(s) -> 'L'; mid.contains(s) -> 'M'; else -> 'R' }
               private fun allBl(): List<Pair<Char, Slot>> =
-                  left.filter { !it.gap }.map { Pair('L', it) } + right.filter { !it.gap }.map { Pair('R', it) }
+                  left.filter { !it.gap }.map { Pair('L', it) } + mid.filter { !it.gap }.map { Pair('M', it) } + right.filter { !it.gap }.map { Pair('R', it) }
+
+              /** 통로칸에 입고 (B/L·파레트만) */
+              private fun midInbound(g: Slot?) {
+                  val eBl = field("B/L 번호", "")
+                  val eP = field("파레트 수", "", numeric = true)
+                  val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(6), dp(20), 0); addView(eBl); addView(eP) }
+                  Dlg(this).setTitle("통로칸 입고").setView(box)
+                      .setPositiveButton("입고") { _, _ ->
+                          val bl = eBl.text.toString().trim().uppercase().replace(" ", "")
+                          val p = eP.text.toString().toIntOrNull()
+                          if (bl.isEmpty() || p == null) { toast("B/L과 파레트 수를 넣으세요"); return@setPositiveButton }
+                          val s = Slot(gap = false, bl = bl, pallets = p, lines = 1, date = now())
+                          change { if (g != null && mid.contains(g)) mid[mid.indexOf(g)] = s else { mid.clear(); mid.add(s) } }
+                          log("입고", s, 'M')
+                          toast("$bl 입고 (통로 1줄 · ${p}P)"); showMain()
+                      }.setNegativeButton("취소", null).show()
+              }
 
               // ======================= 메인 (배치도) =======================
               private fun showMain() {
@@ -518,7 +536,7 @@ jobs:
                   }
                   // 헤더
                   val bls = allBl()
-                  val gapL = left.filter { it.gap }.sumOf { it.lines }; val gapR = right.filter { it.gap }.sumOf { it.lines }
+                  val gapL = left.filter { it.gap }.sumOf { it.lines } + mid.filter { it.gap }.sumOf { it.lines }; val gapR = right.filter { it.gap }.sumOf { it.lines }
                   val head = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(30, 64, 175), Color.rgb(13, 148, 136)))
@@ -563,7 +581,21 @@ jobs:
                   cols.addView(colL, LinearLayout.LayoutParams(0, -2, 1f))
                   cols.addView(AisleView(this), LinearLayout.LayoutParams(dp(30), -1).apply { setMargins(dp(6), 0, dp(6), 0) })
                   cols.addView(colR, LinearLayout.LayoutParams(0, -2, 1f))
-                  val sv = ScrollView(this).apply { background = round(Color.rgb(22, 26, 33), 12); addView(cols) }
+                  // 통로 맨 위 가운데 한 줄
+                  val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(4), dp(6), dp(4), 0) }
+                  topRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                  val ms = mid.firstOrNull()
+                  val mv: View = if (ms == null || ms.gap) label("통로칸\n비어 있음", 12f, Color.rgb(150, 160, 175), true).apply {
+                      gravity = Gravity.CENTER; background = round(Color.rgb(30, 36, 46), 8, Color.rgb(80, 90, 110))
+                      setOnClickListener { midInbound(ms) }
+                  } else slotView(ms).apply {
+                      setOnClickListener { slotMenu(ms) }
+                      if (query.isNotBlank()) { if (ms.bl.contains(query.trim().uppercase())) foreground = round(Color.TRANSPARENT, 8, GOLD) else alpha = 0.3f }
+                  }
+                  topRow.addView(mv, LinearLayout.LayoutParams(dp(130), dp(LINE_DP * 2)))
+                  topRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                  val plan = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(topRow); addView(cols) }
+                  val sv = ScrollView(this).apply { background = round(Color.rgb(22, 26, 33), 12); addView(plan) }
                   mainScroll = sv
                   root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(0, dp(4), 0, dp(6)) })
 
@@ -675,7 +707,7 @@ jobs:
                   for (p in plans.toList()) {
                       val last = p.trips.maxOfOrNull { dayKey(it.day) } ?: continue
                       if (last > tk || (last == tk && hour < 19)) continue
-                      for (side in listOf('L', 'R')) for (s in lane(side)) if (!s.gap && blSame(s.bl, p.bl)) {
+                      for (side in listOf('L', 'R', 'M')) for (s in lane(side)) if (!s.gap && blSame(s.bl, p.bl)) {
                           history.add(0, "${now()}|출고|${s.bl}|${s.pallets}|${s.lines}|${sideName(side)}|자동 (출고 일정 끝)|자동")
                           s.gap = true; s.memo = "${s.bl} 출고 ${now().substring(0, 5)}"; s.bl = ""; s.pallets = 0
                           n++
@@ -703,7 +735,7 @@ jobs:
               private fun whereBl(bl: String): String {
                   val b = bl.uppercase().replace(" ", "")
                   if (b.isEmpty()) return ""
-                  for (side in listOf('L', 'R')) {
+                  for (side in listOf('L', 'R', 'M')) {
                       val l = lane(side)
                       val i = l.indexOfFirst { !it.gap && (it.bl == b || it.bl.contains(b) || (it.bl.isNotEmpty() && b.contains(it.bl))) }
                       if (i >= 0) { val s = l[i]; return "${sideName(side)} 위에서 ${i + 1}번째 · ${s.lines}줄 · ${s.pallets}P" }
@@ -757,7 +789,7 @@ jobs:
                   val blRe = Regex("\\b[A-Z]{3,}[A-Z0-9]*\\d{4,}[A-Z0-9]*\\b")
                   // 도크에 있는 B/L이 글자에 있으면 그게 우선
                   val upAll = fullText.uppercase().replace(" ", "")
-                  val dockBl = (left + right).filter { !it.gap && it.bl.length >= 5 }.map { it.bl }.firstOrNull { upAll.contains(it) }
+                  val dockBl = (left + right + mid).filter { !it.gap && it.bl.length >= 5 }.map { it.bl }.firstOrNull { upAll.contains(it) }
 
                   if (heads.size >= 3) {
                       val hy = heads.map { it.second.cy }.sorted()[heads.size / 2]
@@ -1022,6 +1054,15 @@ jobs:
                   val l = lane(side)
                   val idx = l.indexOf(s)
                   val items = ArrayList<Pair<String, () -> Unit>>()
+                  if (side == 'M') {
+                      if (s.gap) items.add(Pair("＋ 통로칸에 입고") { midInbound(s) })
+                      else { items.add(Pair("－ 출고") { showOutbound(s) }); items.add(Pair("수정 (파레트·메모)") { editDialog(s) }) }
+                      if (!s.gap) for (to in listOf('L', 'R')) items.add(Pair("⇄ ${sideName(to)} 맨 아래로 옮기기") { change { mid.remove(s); lane(to).add(s) } })
+                      items.add(Pair(if (s.gap) "🗑 통로칸 비우기" else "🗑 삭제 (출고 기록 없이)") { change { mid.remove(s) } })
+                      Dlg(this).setTitle(if (s.gap) "통로칸" else "통로 · ${s.bl} · ${s.pallets}P").setItems(items.map { it.first }.toTypedArray()) { _, w -> items[w].second() }
+                          .setNegativeButton("닫기", null).show()
+                      return
+                  }
                   if (s.gap) {
                       items.add(Pair("＋ 여기에 입고 (빈자리 위쪽)") { showInbound(side, s) })
                       if (s.lines >= 2) items.add(Pair("＋ 여기에 입고 (빈자리 아래쪽)") { showInbound(side, s, true) })
@@ -1037,6 +1078,9 @@ jobs:
                   if (idx < l.size - 1) items.add(Pair("⤓ 맨 아래로") { change { l.removeAt(idx); l.add(s) } })
                   items.add(Pair("⇄ ${sideName(if (side == 'L') 'R' else 'L')}으로 옮기기 (맨 아래)") {
                       change { l.remove(s); lane(if (side == 'L') 'R' else 'L').add(s) }
+                  })
+                  if (!s.gap && mid.none { !it.gap }) items.add(Pair("⇧ 통로칸(맨 위 가운데)으로 옮기기") {
+                      change { l.remove(s); mid.clear(); s.lines = 1; mid.add(s) }
                   })
                   items.add(Pair(if (s.gap) "🗑 빈자리 지우기" else "🗑 삭제 (출고 기록 없이)") {
                       Dlg(this).setMessage(if (s.gap) "빈자리를 지울까요? (아래 칸이 위로 당겨집니다)" else "${s.bl}을(를) 기록 없이 지울까요?")
@@ -1557,7 +1601,7 @@ jobs:
                       sb.append(p.joinToString(",") { "\"" + it.replace("\"", "\"\"") + "\"" }).append("\n")
                   }
                   sb.append("\n현재 배치\n공간,순서,구분,B/L,파레트,줄,메모\n")
-                  for ((side, l) in kotlin.collections.listOf(Pair("좌측", left), Pair("우측", right)))
+                  for ((side, l) in kotlin.collections.listOf(Pair("좌측", left), Pair("우측", right), Pair("통로", mid)))
                       l.forEachIndexed { i, s -> sb.append("$side,${i + 1},${if (s.gap) "빈자리" else "B/L"},${s.bl},${s.pallets},${s.lines},\"${s.memo}\"\n") }
                   val f = File(cacheDir, "한화오션_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.KOREA).format(Date()) + ".csv")
                   f.writeText(sb.toString(), Charsets.UTF_8)
@@ -1590,6 +1634,7 @@ jobs:
               private fun stateJson(): JSONObject = JSONObject().apply {
                   put("L", JSONArray(left.map { slotJson(it) }))
                   put("R", JSONArray(right.map { slotJson(it) }))
+                  put("M", JSONArray(mid.map { slotJson(it) }))
                   put("H", JSONArray(history))
                   put("P", JSONArray(plans.map { it.json() }))
               }
@@ -1602,7 +1647,7 @@ jobs:
                           to.add(Slot(j.optBoolean("g"), j.optString("b"), j.optInt("p"), maxOf(1, j.optInt("l", 1)), j.optString("m"), j.optString("d")))
                       }
                   }
-                  read(o.optJSONArray("L"), left); read(o.optJSONArray("R"), right)
+                  read(o.optJSONArray("L"), left); read(o.optJSONArray("R"), right); read(o.optJSONArray("M"), mid)
                   o.optJSONArray("P")?.let { a -> plans.clear(); for (i in 0 until a.length()) plans.add(OutPlan.of(a.getJSONObject(i))) }
                   if (withHistory) {
                       history.clear()
