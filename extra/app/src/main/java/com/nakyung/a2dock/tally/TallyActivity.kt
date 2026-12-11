@@ -588,7 +588,10 @@ class TallyActivity : ComponentActivity() {
                 val hits = ws.filter { it.t.filter { c -> c.isDigit() } == bk.coa && it.t.length <= bk.coa.length + 2 }
                 var prod = ""; var col = ""
                 for (hw in hits) {
-                    val row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h, 20) && it.x > hw.x }.sortedBy { it.x }
+                    var row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h, 20) && it.x > hw.x }.sortedBy { it.x }
+                    // 발신번호 칸이 여러 줄 합친 칸이면 위아래 줄까지
+                    if (row.none { codeRe.matches(it.t) && it.t.any { c -> c.isLetter() } && baseColor(it.t) !in COLORS.keys && it.x > hw.x + hw.w * 2 })
+                        row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) && it.x > hw.x }.sortedBy { kotlin.math.abs(it.cy - hw.cy) }
                     if (prod.isEmpty() && hProd != null) prod = row.filter { kotlin.math.abs(it.cx - hProd.cx) < maxOf(hProd.w * 2, 60) && codeRe.matches(it.t) && baseColor(it.t) !in COLORS.keys }
                         .minByOrNull { kotlin.math.abs(it.cx - hProd.cx) }?.t ?: ""
                     if (prod.isEmpty()) prod = row.firstOrNull { prodRe.matches(it.t) }?.t ?: ""
@@ -985,8 +988,8 @@ class TallyActivity : ComponentActivity() {
 
     private fun parsePl(text: String): List<Item> {
         val num = """([\d,]+(?:\.\d+)?)"""
-        val re = Regex("""(\d{1,4})\s+([A-Z]{1,3}\d{8,14}[A-Z]\d{6})\s+(\d+)\s+""" + num + """\s+""" + num + """\s+""" + num)
-        val re2 = Regex("""(\d{1,4})\s+([A-Z]{1,3}\d{8,14}[A-Z]\d{6})\s+(\d+)\s+([\d,]+)""")
+        val re = Regex("""(\d{1,4})\s+([A-Z]{1,3}\d{8,14}[A-Z0-9]\d{6})\s+(\d+)\s+""" + num + """\s+""" + num + """\s+""" + num)
+        val re2 = Regex("""(\d{1,4})\s+([A-Z]{1,3}\d{8,14}[A-Z0-9]\d{6})\s+(\d+)\s+([\d,]+)""")
         val map = LinkedHashMap<Int, Item>()
         fun d(x: String) = x.replace(",", "").toDoubleOrNull() ?: 0.0
         for (m in re.findAll(text)) {
@@ -1548,7 +1551,7 @@ class TallyActivity : ComponentActivity() {
             }
             if (!ok || sb[0] != '2' || sb[1] != '0') continue
             val sep = t[i + 8]
-            val cands = if (sep in 'A'..'Z') sep.toString() + (sepAlt[sep] ?: "") else (sepFix[sep] ?: continue)
+            val cands = if (sep in 'A'..'Z') sep.toString() + (sepAlt[sep] ?: "") + (if (sep in "ODQ") "0" else if (sep in "IL") "1" else "") else (sepFix[sep] ?: "") + sep
             var matched: String? = null
             for (c in cands) {
                 sb.setCharAt(8, c)
@@ -1636,10 +1639,23 @@ class TallyActivity : ComponentActivity() {
         val hits = ArrayList<Hit>()
         for (bc in list) {
             val t = (bc.rawValue ?: continue).uppercase().filter { it.isLetterOrDigit() }
-            val m = bcRe.find(t) ?: continue
-            val core = "20" + m.groupValues[1].takeLast(6) + m.groupValues[2] + m.groupValues[3]
-            val pre = t.substring(0, m.range.first)
-            val w = m.groupValues[4].toIntOrNull()
+            // 날짜(20YYMMDD) + 한 자리(영문 또는 숫자) + 6자리 [+ 중량 4자리] — 패킹리스트에 있는 것 우선
+            var core: String? = null; var pre = ""; var w: Int? = null
+            var i0 = t.indexOf("20")
+            while (i0 >= 0 && i0 + 15 <= t.length) {
+                val c = t.substring(i0, i0 + 15)
+                if (c.take(8).all { it.isDigit() } && c[8].isLetterOrDigit() && c.drop(9).all { it.isDigit() }) {
+                    val ww = t.substring(i0 + 15).take(4).takeIf { x -> x.length == 4 && x.all { it.isDigit() } }?.toIntOrNull()
+                    if (byCore.containsKey(c)) { core = c; pre = t.substring(0, i0); w = ww; break }
+                    if (core == null && c[8].isLetter()) { core = c; pre = t.substring(0, i0); w = ww }
+                }
+                i0 = t.indexOf("20", i0 + 1)
+            }
+            if (core == null) {
+                val m = bcRe.find(t) ?: continue
+                core = "20" + m.groupValues[1].takeLast(6) + m.groupValues[2] + m.groupValues[3]
+                pre = t.substring(0, m.range.first); w = m.groupValues[4].toIntOrNull()
+            }
             val r = if (byCore.containsKey(core)) resolve(core, pre) else null
             val key = if (r != null) "${r.first.coa}:${r.second.bd}" else if (byCore.containsKey(core)) "ba$core" else "bx$core"
             if (hits.none { it.key == key }) hits.add(Hit(key, r, core, w))
