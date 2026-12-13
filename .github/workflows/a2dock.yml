@@ -311,7 +311,7 @@ jobs:
           )
 
           /** 출고 일정 한 건 (B/L 하나) */
-          class Trip(var day: String = "", var hour: Int = 9, var cars: Int = 1, var unload: String = "")
+          class Trip(var day: String = "", var hour: Int = 9, var cars: Int = 1, var unload: String = "", var carsUnsure: Boolean = false)
           class OutPlan(
               var id: Long = System.currentTimeMillis(),
               var bl: String = "", var dest: String = "", var item: String = "", var qty: String = "",
@@ -750,7 +750,7 @@ jobs:
               private fun readPlanImage(u: Uri) {
                   toast("글자 읽는 중…")
                   try {
-                      val img = com.google.mlkit.vision.common.InputImage.fromFilePath(this, u)
+                      val img = Labels.bigImage(this, u)   // 작은 캡처는 키워서 (한 글자 숫자도 읽히게)
                       com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions.Builder().build())
                           .process(img)
                           .addOnSuccessListener { t -> editPlan = parsePlan(t); showPlanEdit() }
@@ -821,8 +821,10 @@ jobs:
                           val day = Regex("\\d{1,2}\\s*/\\s*\\d{1,2}").find(txt)?.value?.let { normDay(it) } ?: continue
                           val hour = Regex("(\\d{1,2})\\s*시").find(txt)?.groupValues?.get(1)?.toIntOrNull()
                               ?: Regex("(\\d{1,2}):\\d{2}").find(txt)?.groupValues?.get(1)?.toIntOrNull() ?: 9
-                          val cars = Regex("\\d{1,2}").find(near("cars", y))?.value?.toIntOrNull() ?: 1
-                          p.trips.add(Trip(day, hour, cars, normWhen(near("unload", y))))
+                          // 같은 줄 높이의 대수만 (다른 줄 숫자 빌려오지 않음)
+                          val cc = cells["cars"]?.minByOrNull { Math.abs(it.first - y) }?.takeIf { Math.abs(it.first - y) < hh * 1.3f }
+                          val cars = cc?.let { Regex("\\d{1,2}").find(it.second)?.value?.toIntOrNull() }
+                          p.trips.add(Trip(day, hour, cars ?: 1, normWhen(near("unload", y)), carsUnsure = cars == null))
                       }
                   }
                   if (p.bl.isEmpty()) p.bl = dockBl ?: blRe.find(fullText.uppercase())?.value ?: ""
@@ -918,7 +920,8 @@ jobs:
                       val h = field("시", t.hour.toString(), numeric = true); val n = field("대수", t.cars.toString(), numeric = true)
                       val u = field("하차 일시 (선택)", t.unload).apply { inputType = InputType.TYPE_CLASS_TEXT; textSize = 14f }
                       val tr = TR(d, h, n, u)
-                      rowBox.addView(row(label("상차 날짜", 11f, SUB), label("시 (0~23)", 11f, SUB), label("차량 대수", 11f, SUB)))
+                      rowBox.addView(row(label("상차 날짜", 11f, SUB), label("시 (0~23)", 11f, SUB), label(if (t.carsUnsure) "⚠ 대수 확인" else "차량 대수", 11f, if (t.carsUnsure) Color.rgb(255, 110, 100) else SUB, t.carsUnsure)))
+                      if (t.carsUnsure) { n.setText(""); n.hint = "못 읽음"; n.background = round(Color.rgb(90, 36, 40), 8, Color.rgb(255, 110, 100)) }
                       rowBox.addView(row(d, h, n))
                       rowBox.addView(label("하차 일시", 11f, SUB))
                       rowBox.addView(row(u, btn("빼기", Color.rgb(70, 40, 46)) { trs.remove(tr); tripBox.removeView(rowBox) }))
@@ -937,6 +940,7 @@ jobs:
                           if (d.isEmpty()) null else Trip(d, r.hour.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 9, r.cars.text.toString().toIntOrNull() ?: 1, r.un.text.toString().trim())
                       }
                       if (trips.isEmpty()) { toast("상차 날짜를 넣어주세요 (예: 12/1)"); return@btn }
+                      if (trs.any { r -> r.day.text.isNotBlank() && r.cars.text.isBlank() }) { toast("차량 대수를 넣어주세요"); return@btn }
                       p.bl = eBl.text.toString().trim().uppercase().replace(" ", ""); p.dest = eDest.text.toString().trim(); p.item = eItem.text.toString().trim()
                       p.qty = eQty.text.toString().trim(); p.wt = eWt.text.toString().trim(); p.cbm = eCbm.text.toString().trim()
                       p.note = eNote.text.toString().trim(); p.store = eStore.text.toString().trim()
