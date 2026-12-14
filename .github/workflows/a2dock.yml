@@ -758,6 +758,19 @@ jobs:
                   } catch (e: Exception) { toast("사진을 열 수 없어요: ${e.message}") }
               }
 
+              /** 숫자 사이 O→0, I·l→1 (09시를 O9시로 읽는 것) */
+              private fun fixNum(s: String): String = s
+                  .replace(Regex("(?<=[\\d/(:])[OoQD]|[OoQD](?=[\\d/시:)])"), "0")
+                  .replace(Regex("(?<=[\\d/])[Il|]|[Il|](?=[\\d/시])"), "1")
+              /** B/L: 앞 영문 4자리 뒤는 숫자로 (SNKO41O261OOO147 → SNKO410261000147) */
+              private fun fixBl(b: String): String {
+                  if (b.length < 8) return b
+                  val head = b.takeWhile { it.isLetter() }.take(4)
+                  val rest = b.drop(head.length)
+                  if (rest.count { it.isDigit() } < rest.length / 2) return b
+                  return head + rest.map { c -> when (c) { 'O', 'Q', 'D' -> '0'; 'I', 'L' -> '1'; 'Z' -> '2'; 'S' -> '5'; 'B' -> '8'; else -> c } }.joinToString("")
+              }
+
               /** 메일 표 캡처 → 출고 일정 (머리글 칸 기준으로 칸 나누기) */
               private fun parsePlan(t: com.google.mlkit.vision.text.Text): OutPlan {
                   class W(val s: String, val l: Float, val r: Float, val cy: Float, val h: Float) { val cx get() = (l + r) / 2 }
@@ -785,11 +798,12 @@ jobs:
                       }
                   }
                   val heads = ws.mapNotNull { w -> keyOf(w.s)?.let { it to w } }
-                  val fullText = t.text
+                  val fullText = fixNum(t.text)
                   val blRe = Regex("\\b[A-Z]{3,}[A-Z0-9]*\\d{4,}[A-Z0-9]*\\b")
                   // 도크에 있는 B/L이 글자에 있으면 그게 우선
                   val upAll = fullText.uppercase().replace(" ", "")
-                  val dockBl = (left + right + mid).filter { !it.gap && it.bl.length >= 5 }.map { it.bl }.firstOrNull { upAll.contains(it) }
+                  val looseAll = Labels.loose(upAll)
+                  val dockBl = (left + right + mid).filter { !it.gap && it.bl.length >= 5 }.map { it.bl }.let { bls -> bls.firstOrNull { upAll.contains(it) } ?: bls.firstOrNull { looseAll.contains(Labels.loose(it)) } }
 
                   if (heads.size >= 3) {
                       val hy = heads.map { it.second.cy }.sorted()[heads.size / 2]
@@ -810,7 +824,7 @@ jobs:
                               val last = rows.lastOrNull()
                               if (last != null && Math.abs(last.last().cy - w.cy) < hh * 0.7f) last.add(w) else rows.add(mutableListOf(w))
                           }
-                          cells[k] = rows.map { r -> r.map { it.cy }.average().toFloat() to r.sortedBy { it.l }.joinToString(" ") { it.s } }.toMutableList()
+                          cells[k] = rows.map { r -> r.map { it.cy }.average().toFloat() to fixNum(r.sortedBy { it.l }.joinToString(" ") { it.s }) }.toMutableList()
                       }
                       fun first(k: String) = cells[k]?.firstOrNull()?.second ?: ""
                       fun near(k: String, y: Float) = cells[k]?.minByOrNull { Math.abs(it.first - y) }?.second ?: ""
@@ -828,6 +842,7 @@ jobs:
                       }
                   }
                   if (p.bl.isEmpty()) p.bl = dockBl ?: blRe.find(fullText.uppercase())?.value ?: ""
+                  if (dockBl == null) p.bl = fixBl(p.bl)
                   if (p.trips.isEmpty()) {   // 머리글을 못 찾았을 때: 날짜·시간을 차례로
                       val ds = Regex("(\\d{1,2}/\\d{1,2})\\s*(\\([^)]{1,2}\\))?\\s*(\\d{1,2})\\s*시").findAll(fullText).toList()
                       var i = 0
@@ -3048,6 +3063,21 @@ jobs:
                   // 대조 확인 남은 것
                   val rvn = review().need + photoOnly.size
                   if (rvn > 0) content.addView(btn("🔍 대조 확인 ${rvn}개 남음 — 눌러서 확인", Color.rgb(161, 98, 7)) { showReview() }.apply { minHeight = dp(50) })
+                  // 지난 입고에서 찍기만 하고 적치 안 된 것
+                  val orphans = items.filter { it.loc.isEmpty() && it.batch != curBatch }
+                  if (orphans.isNotEmpty()) content.addView(btn("⚠ 적치 안 된 라벨 ${orphans.size}개 — 눌러서 처리", RED) {
+                      Dlg(this).setTitle("적치 안 된 라벨 ${orphans.size}개")
+                          .setMessage("찍기만 하고 위치를 안 정해서 재고에 안 잡힌 것들이에요.\n\n" + orphans.take(15).joinToString("\n") { "· ${it.lot}  ${it.name}  (${it.batch})" } + if (orphans.size > 15) "\n…" else "")
+                          .setPositiveButton("적치하기") { _, _ ->
+                              if (curBatch.isEmpty()) { curBatch = orphans.first().batch; batchSeq = items.filter { it.batch == curBatch }.maxOfOrNull { it.seq } ?: 0 }
+                              for (x in orphans) x.batch = curBatch
+                              save(); showPlace()
+                          }
+                          .setNeutralButton("지우기 (실제로 없음)") { _, _ ->
+                              ask("적치 안 된 라벨 지우기", "${orphans.size}개를 지울까요?", "지우기") { items.removeAll(orphans.toSet()); save(); showHome() }
+                          }
+                          .setNegativeButton("닫기", null).show()
+                  }.apply { minHeight = dp(50) })
 
                   // 입고
                   content.addView(secTitle("입 고", Color.rgb(45, 212, 191)))
@@ -3701,7 +3731,16 @@ jobs:
                   }
               }
 
-              private fun askBatchBl() {
+              private fun askBatchBl(force: Boolean = false) {
+                  val wait = queue()
+                  if (!force && wait.isNotEmpty()) {
+                      Dlg(this).setTitle("⚠ 적치 안 된 ${wait.size}개 남았어요")
+                          .setMessage("라벨은 찍었는데 위치를 안 정한 게 있어요. 이대로 끝내면 재고에 안 잡혀요.\n\n" + wait.take(10).joinToString("\n") { "· ${it.seq}번 ${it.lot}" } + if (wait.size > 10) "\n…" else "")
+                          .setPositiveButton("적치하러 가기") { _, _ -> showPlace() }
+                          .setNeutralButton("그래도 끝내기") { _, _ -> askBatchBl(true) }
+                          .setNegativeButton("취소", null).show()
+                      return
+                  }
                   val placed = batchItems()
                   if (contBl.isNotEmpty()) {   // 컨테이너 모드: 묻지 않고 그 B/L로 끝
                       val bl = contBl
