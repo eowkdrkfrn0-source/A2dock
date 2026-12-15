@@ -3234,7 +3234,8 @@ jobs:
                       list.addView(label("대기열 (찍은 순서) · ${q.size}개", 13f, SUB))
                       for (it in q) list.addView(itemRow(it, "✕", DIM) { ask("대기열에서 빼기", "${it.seq}번 ${it.lot}", "빼기") { val id = it.id; items.removeAll { x -> x.id == id }; save(); fillScanList() } })
                   } else {
-                      val sel = items.filter { it.id in moveSel }
+                      val byId = items.associateBy { it.id }
+                      val sel = moveSel.mapNotNull { byId[it] }   // 찍은 순서 그대로
                       list.addView(label("옮길 것 · ${sel.size}개", 13f, SUB))
                       for (it in sel) list.addView(itemRow(it, it.loc, GREEN, n = 0))
                   }
