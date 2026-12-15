@@ -4000,7 +4000,8 @@ jobs:
               /** 재고 이동: 적치처럼 대기열 하나씩, 칸마다 따로 */
               private fun showMove() {
                   screen = "move"
-                  val q = items.filter { it.id in moveSel && it.loc.isNotEmpty() }
+                  val byId = items.associateBy { it.id }
+                  val q = moveSel.mapNotNull { id -> byId[id]?.takeIf { it.loc.isNotEmpty() } }   // 찍은 순서 그대로
                   val content = vbox()
                   content.addView(row(
                       big(btn("라벨 찍기", BLUE) { startScan("move") }, 56, 16f),
