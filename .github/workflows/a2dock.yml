@@ -3467,6 +3467,7 @@ jobs:
               private fun mkOf(lot: String): String = when {
                   lot.startsWith("PL") -> "Semperflex"
                   lot.startsWith("XS") -> "Hengtong"
+                  Regex("P0\\d{8}").matches(lot) -> "Hengtong"
                   lot.startsWith("S1") -> "Gates"
                   Regex("\\d{10}-\\d{3}").matches(lot) -> "Polyhose"
                   else -> "기타"
@@ -5411,6 +5412,16 @@ jobs:
                       val prod = Regex("(?<![A-Z0-9])PH\\s?\\d{3}\\s?-\\s?\\d{1,2}(?![0-9])").find(up)?.value?.replace(" ", "")
                           ?: Regex("PH\\d{3}-\\d").find(n)?.value ?: ""
                       return Parsed("Polyhose", "$inv-${box.padStart(3, '0')}", prod)
+                  }
+                  // Hengtong 새 라벨: LOT NO. P026100042 (P0 + 8자리)
+                  if (n.contains("HENGTONG") || n.contains("HENGT0NG") || text.contains("批次") || text.contains("原材料") || n.contains("헝통")) {
+                      Regex("P[0OQD][0-9OQDIL]{8}").find(n.replace(Regex("L[O0]TN[O0]\\.?"), " "))?.let { m ->
+                          val lot = "P0" + m.value.drop(2).map { c -> when (c) { 'O', 'Q', 'D' -> '0'; 'I', 'L' -> '1'; else -> c } }.joinToString("")
+                          val size = Regex("[Ø0O@ΦφQ](\\d+(?:\\.\\d+)?)[*X×](\\d+(?:\\.\\d+)?)L[*X×][Ø0O@ΦφQ](\\d+(?:\\.\\d+)?)").find(n)
+                              ?.let { "Ø${it.groupValues[1]}*${it.groupValues[2]}L*Ø${it.groupValues[3]}" } ?: ""
+                          val name = Regex("\\d+GS-\\d+[A-Z0-9]+(\\([A-Z]+\\))?").find(n)?.value ?: ""
+                          return Parsed("Hengtong", lot, name, "", size)
+                      }
                   }
                   // Hengtong : LOT + 사이즈(소재 사양)
                   reXS.find(n)?.let { m ->
