@@ -2723,7 +2723,7 @@ jobs:
                       "place" -> if (queue().isNotEmpty()) { showPlace(); true } else false
                       "out" -> if (outRows.isNotEmpty()) { showOut(); true } else false
                       "move" -> if (moveSel.isNotEmpty() || movedDone.isNotEmpty()) { showMove(); true } else false
-                      "scan" -> if (scanMode == "move" || curBatch.isNotEmpty() || contBl.isNotEmpty()) { startScan(scanMode); true } else false
+                      "scan" -> if (scanMode == "move" || scanMode == "out" || curBatch.isNotEmpty() || contBl.isNotEmpty()) { startScan(scanMode); true } else false
                       "review" -> { showReview(); true }
                       else -> false
                   }
@@ -2734,7 +2734,7 @@ jobs:
               private fun goBack() {
                   when (screen) {
                       "home" -> finish()
-                      "scan" -> { stopCamera(); if (scanMode == "move") showMove() else showHome() }
+                      "scan" -> { stopCamera(); if (scanMode == "move") showMove() else if (scanMode == "out") showOut() else showHome() }
                       "place" -> showHome()
                       "blv2" -> showBlList()
                       "review" -> showHome()
@@ -3179,8 +3179,10 @@ jobs:
                   screen = "scan"; scanMode = mode
                   if (mode == "in") ensureBatch()
                   val root = vroot()
-                  root.addView(topBar(if (mode == "in") "입고 · 라벨 찍기" else "이동할 것 찍기",
-                      if (mode == "in") (if (contBl.isNotEmpty()) "🚛 $contBl" else curBatch) else "${moveSel.size}개", if (mode == "in") TEAL else PURPLE))
+                  val outTotal = outRows.flatMap { it.ids }.toSet().size
+                  root.addView(topBar(if (mode == "in") "입고 · 라벨 찍기" else if (mode == "out") "출고 확인 · 라벨 찍기" else "이동할 것 찍기",
+                      if (mode == "in") (if (contBl.isNotEmpty()) "🚛 $contBl" else curBatch) else if (mode == "out") "${outPicked.size}/$outTotal" else "${moveSel.size}개",
+                      if (mode == "in") TEAL else if (mode == "out") RED else PURPLE))
 
                   val camBox = FrameLayout(this).apply { background = round(Color.BLACK, 16); clipToOutline = true }
                   val pv = PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE; Th.keep(this) }
@@ -3196,7 +3198,7 @@ jobs:
                   }
                   ov.addView(num, LinearLayout.LayoutParams(dp(70), dp(70)))
                   val ovText = vbox().apply { setPadding(dp(12), 0, 0, 0) }
-                  val msg = label(if (mode == "in") "라벨(QR·바코드·글자)을 비추세요" else "옮길 롤의 라벨을 비추세요", 13f, SUB)
+                  val msg = label(if (mode == "in") "라벨(QR·바코드·글자)을 비추세요" else if (mode == "out") "출고할 롤의 라벨을 비추세요 · 출고 목록에 있는지 확인" else "옮길 롤의 라벨을 비추세요", 13f, SUB)
                   val nm = label("", 17f, Color.WHITE, true)
                   ovText.addView(msg); ovText.addView(nm)
                   ov.addView(ovText, LinearLayout.LayoutParams(0, -2, 1f))
@@ -3225,12 +3227,36 @@ jobs:
                   scanList = list
                   root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
                   if (mode == "in") root.addView(big(btn("적치 시작 ▶", TEAL) { stopCamera(); showPlace() }))
+                  else if (mode == "out") root.addView(big(btn("출고 목록으로 ▶", RED) { stopCamera(); showOut() }))
                   else root.addView(big(btn("다 찍었어요 ▶", PURPLE) { stopCamera(); showMove() }))
                   setContentView(root)
                   fillScanList()
                   val last = if (mode == "in") queue().lastOrNull() else null
                   if (last != null) showOverlay(last.seq, last.name.ifBlank { last.lot }, "마지막: ${last.lot}", mkColor(last.mk))
                   startCamera(pv)
+              }
+
+              /** 출고 확인: 찍은 라벨이 출고 목록에 있는지 */
+              private fun checkOut(p: Parsed) {
+                  val k = p.key()
+                  val st = stock()
+                  val hit = st.firstOrNull { it.key() == k } ?: st.firstOrNull { it.lot == p.lot }
+                      ?: st.filter { Labels.loose(it.lot) == Labels.loose(p.lot) }.singleOrNull()
+                  val ids = outRows.flatMap { it.ids }.toSet()
+                  val total = ids.size
+                  val inList = hit != null && hit.id in ids || outRows.any { Labels.loose(it.lot) == Labels.loose(p.lot) }
+                  if (!inList) {
+                      showOverlay(0, p.lot, "❌ 출고 목록에 없어요" + (hit?.let { " · 재고 ${it.loc}" } ?: ""), RED)
+                      buzz(500); return
+                  }
+                  val id = hit?.id
+                  if (id != null && !outPicked.add(id)) {
+                      showOverlay(0, p.lot, "이미 체크했어요 · ${outPicked.size}/$total", GREY); buzz(30); return
+                  }
+                  save()
+                  showOverlay(outPicked.size, hit?.name?.ifBlank { p.lot } ?: p.lot, "✅ 출고 맞아요 · ${hit?.loc ?: ""} · ${outPicked.size}/$total", GREEN)
+                  buzz(120)
+                  fillScanList()
               }
 
               private fun showOverlay(n: Int, name: String, msg: String, color: Int) {
@@ -3262,6 +3288,14 @@ jobs:
               private fun fillScanList() {
                   val list = scanList ?: return
                   list.removeAllViews()
+                  if (scanMode == "out") {
+                      val byId = items.associateBy { it.id }
+                      val ids = outRows.flatMap { it.ids }.distinct()
+                      val left = ids.filter { it !in outPicked }.mapNotNull { byId[it] }.filter { it.loc.isNotEmpty() }
+                      list.addView(label("아직 안 찍은 출고 · ${left.size}개", 13f, SUB))
+                      for (it in left.sortedBy { locSortKey(it.loc) }) list.addView(itemRow(it, it.loc, Color.WHITE, n = 0))
+                      return
+                  }
                   if (scanMode == "in") {
                       val q = queue()
                       list.addView(label("대기열 (찍은 순서) · ${q.size}개", 13f, SUB))
@@ -3421,6 +3455,7 @@ jobs:
               }
 
               private fun addInbound(p: Parsed) {
+                  if (scanMode == "out") { checkOut(p); return }
                   val k = p.key()
                   batchItems().firstOrNull { it.key() == k }?.let {
                       showOverlay(it.seq, it.name.ifBlank { it.lot }, "이미 찍었어요 (${it.seq}번)", GREY); buzz(30); return
@@ -3445,6 +3480,7 @@ jobs:
               }
 
               private fun addMove(p: Parsed) {
+                  if (scanMode == "out") { checkOut(p); return }
                   val k = p.key()
                   val it = items.firstOrNull { x -> x.loc.isNotEmpty() && x.key() == k } ?: items.firstOrNull { x -> x.loc.isNotEmpty() && x.lot == p.lot }
                   if (it == null) { showOverlay(0, p.lot, "재고에 없어요", RED); buzz(300); return }
@@ -3477,7 +3513,7 @@ jobs:
               private fun findByNumber(byBl: Boolean = false) {
                   val wasScanning = scanning
                   scanning = false   // 카메라 인식 잠시 멈춤 (입력·목록이 바로 뜨게)
-                  val move = scanMode == "move"
+                  val move = scanMode == "move" || scanMode == "out"
                   val e = field(if (byBl) "B/L 숫자 (예: 뒤 4자리)" else "LOT 숫자 (예: 뒤 4자리)", "").apply {
                       inputType = InputType.TYPE_CLASS_NUMBER
                       imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
@@ -3633,7 +3669,7 @@ jobs:
                   val eQty = field("수량/미터 (선택)", "")
                   val eSize = field("사이즈 (Hengtong 등, 선택)", "")
                   box.addView(eLot); box.addView(eName); box.addView(eQty); box.addView(eSize)
-                  Dlg(this).setTitle(if (scanMode == "move") "이동할 LOT" else "직접 입력").setView(box)
+                  Dlg(this).setTitle(if (scanMode == "move") "이동할 LOT" else if (scanMode == "out") "확인할 LOT" else "직접 입력").setView(box)
                       .setPositiveButton("추가") { _, _ ->
                           val lot = eLot.text.toString().trim().uppercase()
                           if (lot.isEmpty()) { toast("LOT를 입력하세요"); return@setPositiveButton }
@@ -4162,6 +4198,7 @@ jobs:
                   screen = "out"
                   val content = vbox()
                   content.addView(big(btn("📷 출고 캡처 불러오기", RED) { imgPurpose = "out"; pickImages.launch("image/*") }, 60, 17f))
+                  if (outRows.isNotEmpty()) content.addView(big(btn("🔍 라벨 찍어서 출고 확인", Color.rgb(160, 50, 60)) { lastAddKey = ""; startScan("out") }, 52, 16f))
                   content.addView(label("카톡에서 캡처를 '공유 → 재고관리'로 보내도 돼요", 12f, SUB))
                   if (outRows.isEmpty()) {
                       content.addView(label("출고 목록이 없어요", 14f, DIM).apply { gravity = Gravity.CENTER; setPadding(0, dp(20), 0, 0) })
