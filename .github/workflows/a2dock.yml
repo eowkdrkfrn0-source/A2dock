@@ -709,7 +709,7 @@ jobs:
                   for (p in plans.toList()) {
                       val last = p.trips.maxOfOrNull { dayKey(it.day) } ?: continue
                       if (last > tk || (last == tk && hour < 19)) continue
-                      for (side in listOf('L', 'R', 'M')) for (s in lane(side)) if (!s.gap && blSame(s.bl, p.bl)) {
+                      for (side in listOf('L', 'R', 'M')) for (s in lane(side)) if (!s.gap && blsOf(p.bl).any { pb -> blSame(s.bl, pb) }) {
                           history.add(0, "${now()}|출고|${s.bl}|${s.pallets}|${s.lines}|${sideName(side)}|자동 (출고 일정 끝)|자동")
                           s.gap = true; s.memo = "${s.bl} 출고 ${now().substring(0, 5)}"; s.bl = ""; s.pallets = 0
                           n++
@@ -726,15 +726,20 @@ jobs:
               }
               private val autoTick = object : Runnable { override fun run() { autoOut(); handler.postDelayed(this, 60_000) } }
 
+              /** 일정 하나에 B/L 여러 개 ("A, B") */
+              private fun blsOf(bl: String): List<String> = bl.uppercase().split(',', '/', '+').map { it.replace(" ", "").trim() }.filter { it.isNotEmpty() }
+
               private fun plansFor(bl: String): List<OutPlan> {
                   val b = bl.uppercase().replace(" ", "")
                   if (b.isEmpty()) return emptyList()
-                  return plans.filter { p -> val pb = p.bl.uppercase().replace(" ", ""); pb.isNotEmpty() && (pb == b || pb.contains(b) || b.contains(pb)) }
+                  return plans.filter { p -> blsOf(p.bl).any { pb -> pb == b || pb.contains(b) || b.contains(pb) } }
                       .filter { planKey(it) >= todayKey() }.sortedBy { planKey(it) }
               }
 
               /** 도크에서 그 B/L 위치 */
               private fun whereBl(bl: String): String {
+                  val bs = blsOf(bl)
+                  if (bs.size > 1) return bs.map { x -> x.takeLast(5) + " " + whereBl(x).ifEmpty { "도크에 없음" } }.joinToString(" / ")
                   val b = bl.uppercase().replace(" ", "")
                   if (b.isEmpty()) return ""
                   for (side in listOf('L', 'R', 'M')) {
@@ -862,6 +867,24 @@ jobs:
                       p.bl = (dockBl ?: blRe.find(first("bl").uppercase().replace(" ", ""))?.value ?: first("bl")).uppercase().replace(" ", "")
                       p.dest = first("dest"); p.item = first("item"); p.qty = first("qty"); p.wt = first("wt"); p.cbm = first("cbm")
                       p.note = first("note"); p.store = first("store")
+                      // 한 표에 B/L이 여러 개 (같이 상차) → 일정 하나에 같이
+                      val dockBls = (left + right + mid).filter { !it.gap && it.bl.length >= 5 }.map { it.bl }
+                      val bls = (cells["bl"] ?: mutableListOf()).mapNotNull { (_, tx) ->
+                          val u = tx.uppercase().replace(" ", "")
+                          val raw = blRe.find(u)?.value ?: return@mapNotNull null
+                          dockBls.firstOrNull { d -> d == raw || Labels.loose(d) == Labels.loose(raw) } ?: fixBl(raw)
+                      }.distinct()
+                      if (bls.size > 1) {
+                          p.bl = bls.joinToString(", ")
+                          fun sumOf(k: String, dec: Boolean): String {
+                              val ns = (cells[k] ?: mutableListOf()).mapNotNull { (_, tx) -> tx.replace(",", "").let { Regex("\\d+(\\.\\d+)?").find(it)?.value?.toDoubleOrNull() } }
+                              if (ns.isEmpty()) return first(k)
+                              val t = ns.sum()
+                              return if (dec) String.format("%.3f", t) else String.format("%,d", t.toLong())
+                          }
+                          p.qty = sumOf("qty", false); p.wt = sumOf("wt", false); p.cbm = sumOf("cbm", true)
+                          p.note = (cells["note"] ?: mutableListOf()).map { it.second }.distinct().joinToString(" / ")
+                      }
                       for ((y, txt) in cells["load"] ?: mutableListOf()) {
                           val day = Regex("\\d{1,2}\\s*/\\s*\\d{1,2}").find(txt)?.value?.let { normDay(it) } ?: continue
                           val hour = Regex("(\\d{1,2})\\s*시").find(txt)?.groupValues?.get(1)?.toIntOrNull()
@@ -873,7 +896,7 @@ jobs:
                       }
                   }
                   if (p.bl.isEmpty()) p.bl = dockBl ?: blRe.find(fullText.uppercase())?.value ?: ""
-                  if (dockBl == null) p.bl = fixBl(p.bl)
+                  if (dockBl == null && !p.bl.contains(',')) p.bl = fixBl(p.bl)
                   if (p.trips.isEmpty()) {   // 머리글을 못 찾았을 때: 날짜·시간을 차례로
                       val ds = Regex("(\\d{1,2}/\\d{1,2})\\s*(\\([^)]{1,2}\\))?\\s*(\\d{1,2})\\s*시").findAll(fullText).toList()
                       var i = 0
@@ -987,7 +1010,7 @@ jobs:
                       }
                       if (trips.isEmpty()) { toast("상차 날짜를 넣어주세요 (예: 12/1)"); return@btn }
                       if (trs.any { r -> r.day.text.isNotBlank() && r.cars.text.isBlank() }) { toast("차량 대수를 넣어주세요"); return@btn }
-                      p.bl = eBl.text.toString().trim().uppercase().replace(" ", ""); p.dest = eDest.text.toString().trim(); p.item = eItem.text.toString().trim()
+                      p.bl = blsOf(eBl.text.toString()).joinToString(", "); p.dest = eDest.text.toString().trim(); p.item = eItem.text.toString().trim()
                       p.qty = eQty.text.toString().trim(); p.wt = eWt.text.toString().trim(); p.cbm = eCbm.text.toString().trim()
                       p.note = eNote.text.toString().trim(); p.store = eStore.text.toString().trim()
                       p.trips.clear(); p.trips.addAll(trips)
