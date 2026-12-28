@@ -638,7 +638,8 @@ jobs:
               // ======================= 출고 일정 =======================
               private val plans = mutableListOf<OutPlan>()
               private var editPlan: OutPlan? = null
-              private val pendingPlans = ArrayList<OutPlan>()   // 캡처에 표가 여러 개일 때 다음 것들
+              private val pendingPlans = ArrayList<OutPlan>()
+              private val extraPlans = ArrayList<OutPlan>()     // parsePlan이 표 하나에서 더 만든 일정   // 캡처에 표가 여러 개일 때 다음 것들
               private var planTotal = 0
 
               /** "12/1(화)" → 정렬용 키 (yyyyMMdd) */
@@ -792,11 +793,13 @@ jobs:
                   }
                   val ys = ArrayList<Pair<Float, Float>>()
                   for (h in hs.sortedBy { it.first }) if (ys.none { Math.abs(it.first - h.first) < h.second * 3f }) ys.add(h)
-                  if (ys.size <= 1) return listOf(parsePlan(t))
-                  return ys.indices.map { i ->
+                  extraPlans.clear()
+                  if (ys.size <= 1) { val one = parsePlan(t); return listOf(one) + extraPlans.toList().also { extraPlans.clear() } }
+                  return ys.indices.flatMap { i ->
                       val from = ys[i].first - ys[i].second * 1.2f
                       val to = if (i + 1 < ys.size) ys[i + 1].first - ys[i + 1].second * 1.2f else Float.MAX_VALUE
-                      parsePlan(t, from, to)
+                      val one = parsePlan(t, from, to)
+                      listOf(one) + extraPlans.toList().also { extraPlans.clear() }
                   }.filter { it.trips.isNotEmpty() || it.bl.isNotEmpty() }.ifEmpty { listOf(parsePlan(t)) }
               }
 
@@ -867,24 +870,14 @@ jobs:
                       p.bl = (dockBl ?: blRe.find(first("bl").uppercase().replace(" ", ""))?.value ?: first("bl")).uppercase().replace(" ", "")
                       p.dest = first("dest"); p.item = first("item"); p.qty = first("qty"); p.wt = first("wt"); p.cbm = first("cbm")
                       p.note = first("note"); p.store = first("store")
-                      // 한 표에 B/L이 여러 개 (같이 상차) → 일정 하나에 같이
+                      // 한 표에 B/L이 여러 개면 B/L 칸 높이로 나눔 (칸 경계에 걸친 줄 = 같이 상차)
                       val dockBls = (left + right + mid).filter { !it.gap && it.bl.length >= 5 }.map { it.bl }
-                      val bls = (cells["bl"] ?: mutableListOf()).mapNotNull { (_, tx) ->
+                      val blYs = (cells["bl"] ?: mutableListOf()).mapNotNull { (yy, tx) ->
                           val u = tx.uppercase().replace(" ", "")
                           val raw = blRe.find(u)?.value ?: return@mapNotNull null
-                          dockBls.firstOrNull { d -> d == raw || Labels.loose(d) == Labels.loose(raw) } ?: fixBl(raw)
-                      }.distinct()
-                      if (bls.size > 1) {
-                          p.bl = bls.joinToString(", ")
-                          fun sumOf(k: String, dec: Boolean): String {
-                              val ns = (cells[k] ?: mutableListOf()).mapNotNull { (_, tx) -> tx.replace(",", "").let { Regex("\\d+(\\.\\d+)?").find(it)?.value?.toDoubleOrNull() } }
-                              if (ns.isEmpty()) return first(k)
-                              val t = ns.sum()
-                              return if (dec) String.format("%.3f", t) else String.format("%,d", t.toLong())
-                          }
-                          p.qty = sumOf("qty", false); p.wt = sumOf("wt", false); p.cbm = sumOf("cbm", true)
-                          p.note = (cells["note"] ?: mutableListOf()).map { it.second }.distinct().joinToString(" / ")
-                      }
+                          yy to (dockBls.firstOrNull { d -> d == raw || Labels.loose(d) == Labels.loose(raw) } ?: fixBl(raw))
+                      }.distinctBy { it.second }.sortedBy { it.first }
+                      val tripYs = ArrayList<Float>()
                       for ((y, txt) in cells["load"] ?: mutableListOf()) {
                           val day = Regex("\\d{1,2}\\s*/\\s*\\d{1,2}").find(txt)?.value?.let { normDay(it) } ?: continue
                           val hour = Regex("(\\d{1,2})\\s*시").find(txt)?.groupValues?.get(1)?.toIntOrNull()
@@ -892,7 +885,43 @@ jobs:
                           // 같은 줄 높이의 대수만 (다른 줄 숫자 빌려오지 않음)
                           val cc = cells["cars"]?.minByOrNull { Math.abs(it.first - y) }?.takeIf { Math.abs(it.first - y) < hh * 1.3f }
                           val cars = cc?.let { Regex("\\d{1,2}").find(it.second)?.value?.toIntOrNull() }
-                          p.trips.add(Trip(day, hour, cars ?: 1, normWhen(near("unload", y)), carsUnsure = cars == null))
+                          p.trips.add(Trip(day, hour, cars ?: 1, normWhen(near("unload", y)), carsUnsure = cars == null)); tripYs.add(y)
+                      }
+                      if (blYs.size > 1 && p.trips.size > 1) {
+                          val ys = tripYs.sorted()
+                          val gap = ys.zipWithNext { a1, b1 -> b1 - a1 }.sorted().let { g -> if (g.isEmpty()) hh * 2 else g[g.size / 2] }
+                          val top = ys.first() - gap / 2; val bottom = ys.last() + gap / 2
+                          // 경계 후보: 줄 경계(줄 사이) 또는 줄 가운데(걸친 줄)
+                          val cands = (ys.map { it } + ys.zipWithNext { a1, b1 -> (a1 + b1) / 2 } + listOf(top, bottom)).sorted()
+                          val bounds = ArrayList<Float>(); var prev = top
+                          for (k in 0 until blYs.size - 1) {
+                              val c = blYs[k].first
+                              val bnd = cands.filter { it > prev && it < bottom }.minByOrNull { Math.abs((prev + it) / 2 - c) } ?: break
+                              bounds.add(bnd); prev = bnd
+                          }
+                          // 줄마다 어느 B/L(들)
+                          fun owners(y: Float): List<Int> {
+                              val r = ArrayList<Int>()
+                              for (k in blYs.indices) {
+                                  val lo = if (k == 0) Float.NEGATIVE_INFINITY else bounds.getOrElse(k - 1) { Float.MAX_VALUE }
+                                  val hi = if (k == blYs.size - 1) Float.POSITIVE_INFINITY else bounds.getOrElse(k) { Float.MAX_VALUE }
+                                  if (y > lo - gap * 0.25f && y < hi + gap * 0.25f) r.add(k)
+                              }
+                              return r.ifEmpty { listOf(0) }
+                          }
+                          val groups = LinkedHashMap<List<Int>, MutableList<Trip>>()
+                          for ((i, tr) in p.trips.withIndex()) groups.getOrPut(owners(tripYs[i])) { ArrayList() }.add(tr)
+                          fun cellNear(k: String, y: Float) = cells[k]?.minByOrNull { Math.abs(it.first - y) }?.second ?: ""
+                          val made = groups.map { (ks, trs) ->
+                              OutPlan().also { q ->
+                                  q.bl = ks.joinToString(", ") { blYs[it].second }
+                                  q.dest = p.dest; q.item = p.item; q.store = p.store
+                                  if (ks.size == 1) { val y0 = blYs[ks[0]].first; q.qty = cellNear("qty", y0); q.wt = cellNear("wt", y0); q.cbm = cellNear("cbm", y0); q.note = cellNear("note", y0) }
+                                  else { q.note = "B/L ${ks.size}개 같이 상차 · " + cellNear("note", blYs[ks[0]].first) }
+                                  q.trips.addAll(trs)
+                              }
+                          }
+                          if (made.size > 1) { extraPlans.addAll(made.drop(1)); return made.first() }
                       }
                   }
                   if (p.bl.isEmpty()) p.bl = dockBl ?: blRe.find(fullText.uppercase())?.value ?: ""
