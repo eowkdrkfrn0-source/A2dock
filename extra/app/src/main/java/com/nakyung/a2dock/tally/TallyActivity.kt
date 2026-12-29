@@ -519,7 +519,7 @@ class TallyActivity : ComponentActivity() {
     private fun baseColor(c: String) = c.uppercase().substringBefore('-').trim()
     private fun colorEmoji(c: String) = when (baseColor(c)) {
         "BLUE" -> "🔵"; "RED" -> "🔴"; "GREEN" -> "🟢"; "YELLOW" -> "🟡"; "ORANGE" -> "🟠"; "WHITE" -> "⚪"
-        "BLACK" -> "⚫"; "PURPLE" -> "🟣"; "BROWN" -> "🟤"; "PINK" -> "🩷"; "GRAY", "GREY" -> "🩶"; "" -> ""; else -> "◼"
+        "BLACK" -> "⚫"; "PURPLE" -> "🟣"; "BROWN" -> "🟤"; "PINK" -> "🩷"; "GRAY", "GREY" -> "🩶"; "" -> ""; else -> baseColor(c)
     } + (if (c.contains('-')) "-" + c.uppercase().substringAfter('-').trim() else "")
     /** 화면에 보일 발신번호: "SHG 81366 🔵" */
     private fun coaTitle(coa: String): String {
@@ -578,10 +578,21 @@ class TallyActivity : ComponentActivity() {
                 ws.add(W(e.text.trim(), r.centerY(), r.height(), r.left, r.centerX(), r.width()))
             }
             // 표 머리글 "제품명"·"COLOR" 칸 위치 → 그 칸 아래 글자 (목록에 없는 새 제품명도)
-            val hProd = ws.firstOrNull { it.t.contains("제품") }
-            val hCol = ws.firstOrNull { it.t.uppercase().startsWith("COLOR") }
+            val hProd = ws.firstOrNull { it.t.contains("제품") || it.t == "품명" }
+            val hCol = ws.firstOrNull { it.t.uppercase().startsWith("COLOR") || it.t.uppercase().startsWith("C0LOR") }
+            val hSup = ws.firstOrNull { it.t.contains("수요") }
+            val hBd = ws.firstOrNull { it.t.uppercase().replace("0", "O").let { u -> u == "B/D" || u == "BD" || u == "B/O" } }
+            // 제품명 칸 가운데·폭: 머리글 "제품명", 못 읽으면 "수요사/PL"과 "B/D" 사이
+            val pcx: Int? = hProd?.cx ?: if (hSup != null && hBd != null) (hSup.cx + hBd.cx) / 2 else null
+            val pHalf: Int = if (hSup != null && hBd != null) maxOf((hBd.cx - hSup.cx) / 4, 30) else maxOf((hProd?.w ?: 40) * 3 / 2, 45)
+            fun colText(toks: List<W>, cx: Int, half: Int, cy: Int, h: Int): String {
+                val near = toks.filter { kotlin.math.abs(it.cx - cx) < half && it.t.isNotBlank() && !Regex("""^[\d,.]+$""").matches(it.t) }
+                if (near.isEmpty()) return ""
+                val y0 = near.minByOrNull { kotlin.math.abs(it.cy - cy) }!!.cy
+                return near.filter { kotlin.math.abs(it.cy - y0) < maxOf(h, 12) * 0.6 }.sortedBy { it.x }.joinToString(" ") { it.t }
+            }
             val codeRe = Regex("""^[A-Za-z][A-Za-z0-9().\-]{1,11}$""")
-            val prodRe = Regex("""^(SHG|SSHG|HG|CGG|PWG?|GOB|KZ\w*|Fi\d.*|FI\d.*|F\d.*)$""", RegexOption.IGNORE_CASE)
+            val prodRe = Regex("""^(SHG|SSHG|HG|CGG|PWG?|GOB|KZ\w+|Fi\d.*|FI\d.*|F\d.*)$""", RegexOption.IGNORE_CASE)
             var n = 0
             val found = ArrayList<String>()
             for (bk in bookings) {
@@ -592,11 +603,10 @@ class TallyActivity : ComponentActivity() {
                     // 발신번호 칸이 여러 줄 합친 칸이면 위아래 줄까지
                     if (row.none { codeRe.matches(it.t) && it.t.any { c -> c.isLetter() } && baseColor(it.t) !in COLORS.keys && it.x > hw.x + hw.w * 2 })
                         row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) && it.x > hw.x }.sortedBy { kotlin.math.abs(it.cy - hw.cy) }
-                    if (prod.isEmpty() && hProd != null) prod = row.filter { kotlin.math.abs(it.cx - hProd.cx) < maxOf(hProd.w * 2, 60) && codeRe.matches(it.t) && baseColor(it.t) !in COLORS.keys }
-                        .minByOrNull { kotlin.math.abs(it.cx - hProd.cx) }?.t ?: ""
-                    if (prod.isEmpty()) prod = row.firstOrNull { prodRe.matches(it.t) }?.t ?: ""
-                    if (col.isEmpty() && hCol != null) col = row.filter { kotlin.math.abs(it.cx - hCol.cx) < maxOf(hCol.w * 2, 80) && baseColor(it.t) in COLORS.keys }
-                        .minByOrNull { kotlin.math.abs(it.cx - hCol.cx) }?.t?.uppercase() ?: ""
+                    // 제품명 칸 글자를 그대로 (모르는 제품명도)
+                    if (prod.isEmpty() && pcx != null) prod = colText(ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) && it.cy > (hProd?.cy ?: 0) + 4 }, pcx, pHalf, hw.cy, hw.h)
+                    if (prod.isEmpty() && pcx == null) prod = row.firstOrNull { prodRe.matches(it.t) }?.t ?: ""
+                    if (col.isEmpty() && hCol != null) col = colText(ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) && it.cy > hCol.cy + 4 }, hCol.cx, maxOf(hCol.w * 4 / 5, 35), hw.cy, hw.h).uppercase().takeIf { c -> !c.contains("NHAVA") && !c.contains("SHEVA") } ?: ""
                     if (col.isEmpty()) col = row.firstOrNull { baseColor(it.t) in COLORS.keys }?.t?.uppercase() ?: ""
                 }
                 if (prod.isNotEmpty() || col.isNotEmpty()) {
