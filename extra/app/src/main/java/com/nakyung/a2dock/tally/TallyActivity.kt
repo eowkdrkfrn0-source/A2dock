@@ -595,19 +595,28 @@ class TallyActivity : ComponentActivity() {
             val prodRe = Regex("""^(SHG|SSHG|HG|CGG|PWG?|GOB|KZ\w+|Fi\d.*|FI\d.*|F\d.*)$""", RegexOption.IGNORE_CASE)
             var n = 0
             val found = ArrayList<String>()
+            // 경계: "COA"/"TOTAL" 합계 줄, 머리글, 다른 발신번호 줄 (5자리 숫자 칸 맨 왼쪽)
+            val subRows = ws.filter { val u = it.t.uppercase(); u == "COA" || u.contains("TOTAL") }.map { it.cy }
+            val coaCx = ws.filter { w -> bookings.any { b -> w.t.filter { c -> c.isDigit() } == b.coa } }.map { it.cx }.minOrNull()
+            val coaRows = if (coaCx == null) emptyList() else ws.filter { kotlin.math.abs(it.cx - coaCx) < 40 && Regex("""^\d{5}$""").matches(it.t.filter { c -> c.isDigit() }) && it.t.length <= 7 }
             for (bk in bookings) {
                 val hits = ws.filter { it.t.filter { c -> c.isDigit() } == bk.coa && it.t.length <= bk.coa.length + 2 }
                 var prod = ""; var col = ""
+                // 이 발신번호 줄이 차지하는 높이 범위 (다른 발신번호·합계 줄 전까지)
+                val others = coaRows.filter { it.t.filter { c -> c.isDigit() } != bk.coa }.map { it.cy } + subRows
                 for (hw in hits) {
+                    val lo = others.filter { it < hw.cy - 3 }.maxOrNull() ?: Int.MIN_VALUE
+                    val hi = others.filter { it > hw.cy + 3 }.minOrNull() ?: Int.MAX_VALUE
+                    val band = ws.filter { it.cy > lo + 3 && it.cy < hi - 3 && kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) }
                     var row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h, 20) && it.x > hw.x }.sortedBy { it.x }
                     // 발신번호 칸이 여러 줄 합친 칸이면 위아래 줄까지
                     if (row.none { codeRe.matches(it.t) && it.t.any { c -> c.isLetter() } && baseColor(it.t) !in COLORS.keys && it.x > hw.x + hw.w * 2 })
-                        row = ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) && it.x > hw.x }.sortedBy { kotlin.math.abs(it.cy - hw.cy) }
+                        row = band.filter { it.x > hw.x }.sortedBy { kotlin.math.abs(it.cy - hw.cy) }
                     // 제품명 칸 글자를 그대로 (모르는 제품명도)
-                    if (prod.isEmpty() && pcx != null) prod = colText(ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) && it.cy > (hProd?.cy ?: 0) + 4 }, pcx, pHalf, hw.cy, hw.h)
+                    if (prod.isEmpty() && pcx != null) prod = colText(band.filter { it.cy > (hProd?.cy ?: 0) + 4 }, pcx, pHalf, hw.cy, hw.h)
                     if (prod.isEmpty() && pcx == null) prod = row.firstOrNull { prodRe.matches(it.t) }?.t ?: ""
-                    if (col.isEmpty() && hCol != null) col = colText(ws.filter { kotlin.math.abs(it.cy - hw.cy) < maxOf(hw.h * 4, 80) && it.cy > hCol.cy + 4 }, hCol.cx, maxOf(hCol.w * 4 / 5, 35), hw.cy, hw.h).uppercase().takeIf { c -> !c.contains("NHAVA") && !c.contains("SHEVA") } ?: ""
-                    if (col.isEmpty()) col = row.firstOrNull { baseColor(it.t) in COLORS.keys }?.t?.uppercase() ?: ""
+                    if (col.isEmpty() && hCol != null) col = colText(band.filter { it.cy > hCol.cy + 4 }, hCol.cx, maxOf(hCol.w * 4 / 5, 35), hw.cy, hw.h).uppercase().takeIf { c -> !c.contains("NHAVA") && !c.contains("SHEVA") } ?: ""
+                    if (col.isEmpty() && hCol == null) col = row.firstOrNull { baseColor(it.t) in COLORS.keys }?.t?.uppercase() ?: ""
                 }
                 if (prod.isNotEmpty() || col.isNotEmpty()) {
                     val h = hdr.getOrPut(bk.coa) { HashMap() }
