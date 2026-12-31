@@ -311,7 +311,7 @@ jobs:
           )
 
           /** 출고 일정 한 건 (B/L 하나) */
-          class Trip(var day: String = "", var hour: Int = 9, var cars: Int = 1, var unload: String = "", var carsUnsure: Boolean = false)
+          class Trip(var day: String = "", var hour: Int = 9, var cars: Int = 1, var unload: String = "", var carsUnsure: Boolean = false, var y: Float = -1f)
           class OutPlan(
               var id: Long = System.currentTimeMillis(),
               var bl: String = "", var dest: String = "", var item: String = "", var qty: String = "",
@@ -758,17 +758,76 @@ jobs:
               private fun readPlanImage(u: Uri) {
                   toast("글자 읽는 중…")
                   try {
-                      val img = Labels.bigImage(this, u)   // 작은 캡처는 키워서 (한 글자 숫자도 읽히게)
+                      val bmp = Labels.bigBitmap(this, u)
+                      val img = if (bmp != null) com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0) else Labels.bigImage(this, u)
                       com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions.Builder().build())
                           .process(img)
                           .addOnSuccessListener { t ->
                               val ps = parsePlans(t)
-                              pendingPlans.clear(); pendingPlans.addAll(ps.drop(1)); planTotal = ps.size
-                              editPlan = ps.first(); showPlanEdit()
-                              if (ps.size > 1) toast("표 ${ps.size}개를 찾았어요 · 하나씩 확인")
+                              val go = {
+                                  pendingPlans.clear(); pendingPlans.addAll(ps.drop(1)); planTotal = ps.size
+                                  editPlan = ps.first(); showPlanEdit()
+                                  if (ps.size > 1) toast("표 ${ps.size}개를 찾았어요 · 하나씩 확인")
+                              }
+                              if (bmp != null && ps.any { p -> p.trips.any { it.carsUnsure } }) fixCars(bmp, t, ps) { go() } else go()
                           }
                           .addOnFailureListener { e -> toast("읽기 실패: ${e.message}") }
                   } catch (e: Exception) { toast("사진을 열 수 없어요: ${e.message}") }
+              }
+
+              /** 대수 칸만 잘라서 한 줄로 붙여 다시 읽기 (칸마다 숫자 하나라 놓치는 것) */
+              private fun fixCars(bmp: android.graphics.Bitmap, t: com.google.mlkit.vision.text.Text, ps: List<OutPlan>, done: () -> Unit) {
+                  try {
+                      val heads = ArrayList<android.graphics.Rect>()
+                      for (b in t.textBlocks) for (ln in b.lines) for (e in ln.elements) {
+                          val bb = e.boundingBox ?: continue
+                          if (e.text.replace(" ", "").let { it.contains("차량") || it.contains("대수") }) heads.add(bb)
+                      }
+                      val trips = ps.flatMap { it.trips }.filter { it.y >= 0 }.sortedBy { it.y }
+                      if (heads.isEmpty() || trips.isEmpty()) { done(); return }
+                      // 줄 높이
+                      val gaps = trips.zipWithNext { a, b -> b.y - a.y }.filter { it > 8 }.sorted()
+                      val rh = (if (gaps.isEmpty()) heads[0].height() * 2f else gaps[gaps.size / 2]).coerceIn(16f, 200f)
+                      val cells = trips.map { tr ->
+                          val h = heads.minByOrNull { Math.abs(it.exactCenterY() - tr.y) }!!   // 그 표의 "차량대수" 머리글 (위쪽)
+                          val hh = heads.filter { it.exactCenterY() < tr.y }.maxByOrNull { it.exactCenterY() } ?: h
+                          val w = hh.width()
+                          val x0 = (hh.left - w * 0.15f).toInt().coerceAtLeast(0); val x1 = (hh.right + w * 0.15f).toInt().coerceAtMost(bmp.width)
+                          val y0 = (tr.y - rh * 0.42f).toInt().coerceAtLeast(0); val y1 = (tr.y + rh * 0.42f).toInt().coerceAtMost(bmp.height)
+                          android.graphics.Rect(x0, y0, x1, y1)
+                      }
+                      val cw = cells.maxOf { it.width() }; val ch = cells.maxOf { it.height() }
+                      val gap = (cw * 0.8f).toInt()
+                      val strip = android.graphics.Bitmap.createBitmap(cells.size * (cw + gap) + gap, ch + 20, android.graphics.Bitmap.Config.ARGB_8888)
+                      val cv = android.graphics.Canvas(strip); cv.drawColor(Color.WHITE)
+                      val slots = ArrayList<IntRange>()
+                      for ((i, r) in cells.withIndex()) {
+                          val dx = gap + i * (cw + gap)
+                          cv.drawBitmap(bmp, r, android.graphics.Rect(dx, 10, dx + r.width(), 10 + r.height()), null)
+                          slots.add((dx - gap / 2)..(dx + cw + gap / 2))
+                      }
+                      val sc = (90f / ch).coerceIn(1f, 4f)
+                      val big = android.graphics.Bitmap.createScaledBitmap(strip, (strip.width * sc).toInt(), (strip.height * sc).toInt(), true)
+                      com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+                          .process(com.google.mlkit.vision.common.InputImage.fromBitmap(big, 0))
+                          .addOnSuccessListener { r ->
+                              var n = 0
+                              for (b in r.textBlocks) for (ln in b.lines) for (e in ln.elements) {
+                                  val bb = e.boundingBox ?: continue
+                                  val txt = fixNum(e.text).filter { it.isDigit() || it in "OoIlSB" }
+                                      .map { c -> when (c) { 'O', 'o' -> '0'; 'I', 'l' -> '1'; 'S' -> '5'; 'B' -> '8'; else -> c } }.joinToString("")
+                                  val v = txt.toIntOrNull() ?: continue
+                                  val cx = (bb.exactCenterX() / sc).toInt()
+                                  val i = slots.indexOfFirst { cx in it }
+                                  if (i < 0 || v !in 1..40) continue
+                                  val tr = trips[i]
+                                  if (tr.carsUnsure) { tr.cars = v; tr.carsUnsure = false; n++ }
+                              }
+                              if (n > 0) toast("대수 ${n}개 다시 읽었어요")
+                              done()
+                          }
+                          .addOnFailureListener { done() }
+                  } catch (e: Throwable) { done() }
               }
 
               /** 숫자 사이 O→0, I·l→1 (09시를 O9시로 읽는 것) */
@@ -885,7 +944,7 @@ jobs:
                           // 같은 줄 높이의 대수만 (다른 줄 숫자 빌려오지 않음)
                           val cc = cells["cars"]?.minByOrNull { Math.abs(it.first - y) }?.takeIf { Math.abs(it.first - y) < hh * 1.3f }
                           val cars = cc?.let { Regex("\\d{1,2}").find(it.second)?.value?.toIntOrNull() }
-                          p.trips.add(Trip(day, hour, cars ?: 1, normWhen(near("unload", y)), carsUnsure = cars == null)); tripYs.add(y)
+                          p.trips.add(Trip(day, hour, cars ?: 1, normWhen(near("unload", y)), carsUnsure = cars == null, y = y)); tripYs.add(y)
                       }
                       if (blYs.size > 1 && p.trips.size > 1) {
                           val ys = tripYs.sorted()
@@ -5366,6 +5425,18 @@ jobs:
 
               /** 문자열 안의 첫 LOT */
               /** 작은 캡처는 2~3배 키워서 읽기 (작은 글씨 3↔8, 0↔O 덜 헷갈림) */
+              /** 작은 캡처를 2배로 키운 비트맵 (큰 사진은 그대로) */
+              fun bigBitmap(c: android.content.Context, u: android.net.Uri): android.graphics.Bitmap? = try {
+                  if (android.os.Build.VERSION.SDK_INT < 28) null else {
+                      val bm = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(c.contentResolver, u)) { d, _, _ ->
+                          d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                      }
+                      val m = maxOf(bm.width, bm.height)
+                      val sc = if (m < 2400) minOf(2f, 3000f / m) else 1f
+                      if (sc > 1.2f) android.graphics.Bitmap.createScaledBitmap(bm, (bm.width * sc).toInt(), (bm.height * sc).toInt(), true) else bm
+                  }
+              } catch (e: Throwable) { null }
+
               fun bigImage(c: android.content.Context, u: android.net.Uri): com.google.mlkit.vision.common.InputImage {
                   try {
                       val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
